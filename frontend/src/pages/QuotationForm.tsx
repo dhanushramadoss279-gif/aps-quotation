@@ -42,7 +42,7 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
         <div className="sm:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
         <DimInput label="Thickness" value={it.thickness} defaultUnit="mm" placeholder="e.g. 2" onChange={(v) => onChange({ thickness: v })} />
-        <DimInput label="Size" value={it.size} defaultUnit="" placeholder="e.g. 50 x 50" onChange={(v) => onChange({ size: v })} />
+        <Field label="Size"><input className="input" value={it.size} placeholder="e.g. 10 x 10 ft" onChange={(e) => onChange({ size: e.target.value })} /></Field>
         <Field label="Unit"><input className="input" list="units" placeholder="Search unit" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
         <ListPicker label="Finish" value={it.finish} items={finishes} placeholder="Pick or type"
           onType={(v) => onChange({ finish: v })} onPick={(f) => onChange({ finish: f.name })} onAdd={() => onAddFinish(it.finish)} onRemove={onRemoveFinish} />

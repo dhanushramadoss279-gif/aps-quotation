@@ -13,7 +13,7 @@ let queue = Promise.resolve();
 
 function fresh() {
   return {
-    materials: defaults.MATERIALS.map((name, i) => ({ _id: String(i + 1), name, order: i })),
+    materials: defaults.MATERIALS.map((m, i) => ({ _id: String(i + 1), name: m.name, grade: '', workTitle: '', unit: m.unit, order: i })),
     settings: { company: defaults.company(), defaults: { notes: defaults.notes, specification: defaults.specification, gstPercent: defaults.gstPercent } },
     quotations: [],
   };
@@ -50,7 +50,7 @@ module.exports = {
     const key = (x) => [x.name, x.grade, x.workTitle].map((v) => String(v || '').trim().toLowerCase()).join('|');
     if (d.materials.some((x) => key(x) === key(m))) return null;
     if (d.materials.length >= 500) throw Object.assign(new Error('Material list is full (500). Remove some first.'), { status: 400 });
-    const doc = { _id: crypto.randomUUID(), name: m.name, grade: m.grade, workTitle: m.workTitle, order: d.materials.length };
+    const doc = { _id: crypto.randomUUID(), name: m.name, grade: m.grade, workTitle: m.workTitle, unit: m.unit || '', order: d.materials.length };
     d.materials.push(doc); return clone(doc);
   }),
   removeMaterial: (id) => mutate((d) => {

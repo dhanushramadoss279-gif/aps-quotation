@@ -13,7 +13,8 @@ test('create, read, edit, search, delete, persistence, settings snapshot', async
   const server = createApp().listen(0); const base = `http://127.0.0.1:${server.address().port}/api`;
   const j = (m, p, b) => fetch(base + p, { method: m, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
   try {
-    assert.equal((await (await j('GET', '/materials')).json()).length, 10);
+    const mats = await (await j('GET', '/materials')).json(); assert.equal(mats.length, 16);
+    assert.equal(mats.find((m) => m.name === 'Metal Sheet').unit, 'sq ft'); assert.equal(mats.find((m) => m.name === 'Transport charges').unit, 'Ls');
     const created = await (await j('POST', '/quotations', body())).json();
     assert.ok(created._id); assert.equal(created.grandTotal, '96000.00'); assert.equal(created.company.name, 'APS Fabrication');
     assert.equal((await (await j('GET', '/quotations/' + created._id)).json()).refNumber, 'VA096');
@@ -49,8 +50,8 @@ test('materials: add, duplicate, validation, sorted list, remove', async () => {
   try {
     const before = await (await j('GET', '/materials')).json();
     const names = before.map((m) => m.name); assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })));
-    const r = await j('POST', '/materials', { name: 'Angle Bar', grade: 'IS 2062', workTitle: 'Gate frame' });
-    assert.equal(r.status, 201); const m = await r.json(); assert.ok(m._id); assert.equal(m.grade, 'IS 2062');
+    const r = await j('POST', '/materials', { name: 'Angle Bar', grade: 'IS 2062', workTitle: 'Gate frame', unit: 'kgs' });
+    assert.equal(r.status, 201); const m = await r.json(); assert.ok(m._id); assert.equal(m.grade, 'IS 2062'); assert.equal(m.unit, 'kgs');
     assert.equal((await j('POST', '/materials', { name: ' angle bar ', grade: 'is 2062', workTitle: 'gate frame' })).status, 409);
     assert.equal((await j('POST', '/materials', { name: 'Angle Bar', grade: 'Other' })).status, 201);
     assert.equal((await j('POST', '/materials', { name: '' })).status, 400);

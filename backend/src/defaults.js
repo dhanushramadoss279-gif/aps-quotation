@@ -5,7 +5,23 @@ const dataUrl = (file, mime) => 'data:' + mime + ';base64,' + fs.readFileSync(fi
 
 // Verified details from the user's brief / supplied quotations. Nothing here is invented.
 module.exports = {
-  MATERIALS: ['MS Pipe', 'MS Plate', 'Stainless Steel 304', 'Stainless Steel 316', 'GI Sheet', 'Aluminium Sheet', 'Bright Rod', 'Checker Plate', 'Glass', 'Brass'],
+  // Starter material list. Units follow how APS prices them in the supplied quotations (JA520, VA091, VA096);
+  // '' = no default unit (the item keeps whatever unit is already chosen).
+  MATERIALS: [
+    { name: 'GI Sheet', unit: 'rft' },                // JA520 gutter, 1.2mm GI sheet: 475 rft
+    { name: 'Aluminium Sheet', unit: 'rft' },         // JA520 roof gutter, 1.2mm aluminium: 500 rft
+    { name: 'SS 304 Sheet', unit: 'rft' },            // JA520 note, 1.2mm 304 SS sheet: 475 rft
+    { name: 'Metal Sheet', unit: 'sq ft' },           // VA091 amphitheatre: 4359 sq ft (405 sqmt)
+    { name: 'Vertical Sheet', unit: 'sq ft' },        // VA091 amphitheatre: 301 sq ft (28 sqmt)
+    { name: 'MS Pipe', unit: 'kgs' },                 // VA096 toilet frame: 475 kgs
+    { name: 'MS Plate', unit: 'kgs' },                // VA096 toilet frame
+    { name: 'MS Bright Rod', unit: 'rft' },           // JA520 railing
+    { name: 'MS Bright Flat', unit: 'rft' },          // JA520 railing
+    { name: 'MS Square Rod', unit: 'rft' },           // JA520 rear entry / staircase
+    { name: 'Checker Plate', unit: 'Nos' },           // VA096: 4 Nos
+    { name: 'Transport charges', unit: 'Ls' },        // JA520: lump sum
+    { name: 'Stainless Steel 304', unit: '' }, { name: 'Stainless Steel 316', unit: '' }, { name: 'Glass', unit: '' }, { name: 'Brass', unit: '' },
+  ],
   company: () => ({
     name: 'APS Fabrication', tagline: 'Artisans of Precision Steel', established: '2011',
     address: 'No.24, 2nd Cross, Hanumanthappa Layout, Jyothi Nagar, Nayandahalli, Mysore Road, Bengaluru, Karnataka-560039.',

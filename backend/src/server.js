@@ -29,7 +29,7 @@ function createApp() {
 
   app.post('/api/materials', writeLimit, wrap(async (req, res) => {
     const b = req.body ?? {};
-    const m = { name: V.str(b.name, 120, 'Material name', { required: true }).trim(), grade: V.str(b.grade, 80, 'Grade').trim(), workTitle: V.str(b.workTitle, 200, 'Work title').trim() };
+    const m = { name: V.str(b.name, 120, 'Material name', { required: true }).trim(), grade: V.str(b.grade, 80, 'Grade').trim(), workTitle: V.str(b.workTitle, 200, 'Work title').trim(), unit: V.str(b.unit, 20, 'Unit').trim() };
     const doc = await store.addMaterial(m);
     if (!doc) throw Object.assign(new Error('This material is already in the list.'), { status: 409 });
     res.status(201).json(doc);

@@ -4,7 +4,7 @@ import type { Material } from '../api';
 
 const norm = (s?: string) => (s ?? '').trim().toLowerCase();
 
-/** Type to search the saved materials (name, grade, work title) - results in A-Z order.
+/** Type to search the saved materials (name, grade, work title) - results in A-Z order. Picking one also sets its unit.
  *  "+" saves what is typed as a new material, "-" removes a saved material from the list. */
 export default function MaterialPicker({ value, grade, workTitle, materials, onType, onPick, onAdd, onRemove }: {
   value: string; grade: string; workTitle: string; materials: Material[];
@@ -37,7 +37,7 @@ export default function MaterialPicker({ value, grade, workTitle, materials, onT
             <div key={m._id} className="flex items-center gap-2 px-3 py-1.5 hover:bg-surface" role="option">
               <button type="button" className="flex-1 text-left min-w-0" onClick={() => { onPick(m); setOpen(false); }}>
                 <span className="font-medium">{m.name}</span>
-                {(m.grade || m.workTitle) && <span className="block text-xs text-muted truncate">{[m.grade && `Grade ${m.grade}`, m.workTitle].filter(Boolean).join('  |  ')}</span>}
+                {(m.grade || m.workTitle || m.unit) && <span className="block text-xs text-muted truncate">{[m.grade && `Grade ${m.grade}`, m.workTitle, m.unit && `per ${m.unit}`].filter(Boolean).join('  |  ')}</span>}
               </button>
               <button type="button" className="btn btn-danger btn-sm !px-2" aria-label={`Remove ${m.name} from list`} title="Remove from list" onClick={() => onRemove(m)}><Minus size={13} /></button>
             </div>))}

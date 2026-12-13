@@ -9,11 +9,22 @@ import { blankItem, Item, Quotation, UNITS } from '../lib/types';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// Sheets are measured in sq mt or sq ft (1 sq mt = 10.7639 sq ft). Returns the same area in the other unit, or null.
+const SQFT_PER_SQMT = 10.7639;
+function areaOther(unit: string, qty: string): { qty: string; unit: string } | null {
+  const u = unit.trim().toLowerCase().replace(/[\s.]/g, ''); const q = Number(qty);
+  if (!qty.trim() || !Number.isFinite(q) || q <= 0) return null;
+  const r = (x: number) => String(Math.round(x * 100) / 100);
+  if (['sqft', 'sft', 'sqfeet'].includes(u)) return { qty: r(q / SQFT_PER_SQMT), unit: 'sq mt' };
+  if (['sqmt', 'sqm', 'sqmtr', 'sqmeter', 'sqmetre'].includes(u)) return { qty: r(q * SQFT_PER_SQMT), unit: 'sq ft' };
+  return null;
+}
 type Form = Omit<Quotation, 'company' | 'subtotal' | 'gstAmount' | 'grandTotal'>;
 
 function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial }: { it: Item; n: number; materials: Material[]; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial: (m: Material) => void }) {
   const toast = useToast(); const file = useRef<HTMLInputElement>(null);
   const ls = it.unit.trim().toLowerCase() === 'ls';
+  const area = areaOther(it.unit, it.qty);
   const addImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []); e.target.value = '';
     try { const room = 3 - it.images.length; const added = await Promise.all(files.slice(0, room).map((f) => fileToDataUrl(f, 900))); onChange({ images: [...it.images, ...added] }); if (files.length > room) toast.err('Only 3 pictures per item.'); } catch (er: any) { toast.err(er.message); }
@@ -24,7 +35,7 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
       <div className="grid sm:grid-cols-6 gap-3">
         <div className="sm:col-span-4"><MaterialPicker value={it.materialName} grade={it.grade} workTitle={it.workTitle} materials={materials}
           onType={(v) => onChange({ materialName: v })}
-          onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle })}
+          onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle, unit: m.unit || it.unit })}
           onAdd={() => onAddMaterial(it)} onRemove={onRemoveMaterial} /></div>
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
         <Field label="Thickness" className="sm:col-span-2"><input className="input" value={it.thickness} onChange={(e) => onChange({ thickness: e.target.value })} placeholder="e.g. 2 mm" /></Field>
@@ -42,7 +53,8 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
           {it.images.map((src, i) => <div key={i} className="relative"><img src={src} alt="" className="h-16 rounded border border-line" /><button className="absolute -top-2 -right-2 bg-white border border-line rounded-full p-0.5" aria-label="Remove picture" onClick={() => onChange({ images: it.images.filter((_, j) => j !== i) })}><X size={12} /></button></div>)}
           {it.images.length < 3 && <><input ref={file} type="file" accept="image/png,image/jpeg" multiple hidden onChange={addImages} /><button className="btn btn-ghost btn-sm" onClick={() => file.current?.click()}><ImagePlus size={14} />Add picture</button></>}</div></div>
         <Field label="Unit" className="sm:col-span-2"><input className="input" list="units" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
-        <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-1"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} /></Field>
+        <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-1"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} />
+          {area && <button type="button" className="text-xs text-secondary underline mt-1 text-left" title={`Change to ${area.unit}`} onClick={() => onChange({ qty: area.qty, unit: area.unit })}>= {area.qty} {area.unit}</button>}</Field>
         <Field label={ls ? 'Lump sum amount' : 'Rate'} className="sm:col-span-1"><NumInput value={it.rate} onChange={(v) => onChange({ rate: v })} /></Field>
         <div className="sm:col-span-2 sm:text-right"><span className="label">Amount</span><div className="py-2 text-lg font-bold tabular-nums">₹ {inr(lineAmount(it.qty, it.rate, it.unit))}</div></div>
       </div>
@@ -74,7 +86,7 @@ export default function QuotationForm() {
   const setItem = (i: number, p: Partial<Item>) => set({ items: f.items.map((x, j) => (j === i ? { ...x, ...p } : x)) });
 
   const addMaterial = async (it: Item) => {
-    try { const m = await api.addMaterial({ name: it.materialName.trim(), grade: it.grade.trim(), workTitle: it.workTitle.trim() }); setMaterials((l) => [...l, m]); toast.ok(`"${m.name}" added to your materials.`); }
+    try { const m = await api.addMaterial({ name: it.materialName.trim(), grade: it.grade.trim(), workTitle: it.workTitle.trim(), unit: it.unit.trim() }); setMaterials((l) => [...l, m]); toast.ok(`"${m.name}" added to your materials.`); }
     catch (e: any) { toast.err(e.message); }
   };
   const removeMaterial = async (m: Material) => {

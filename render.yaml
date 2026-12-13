@@ -9,3 +9,10 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22
+      - key: NODE_ENV
+        value: production
+      # Secrets: set the values in the Render dashboard (Environment). Never put them in this file.
+      - key: MONGODB_URI
+        sync: false
+      - key: APP_PASSWORD
+        sync: false

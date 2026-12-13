@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from 'react-router-dom';
-import { FilePlus2, LayoutDashboard, List, Settings } from 'lucide-react';
+import { FilePlus2, LayoutDashboard, List, LogOut, Settings } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, session } from '../api';
 
 export default function Layout() {
   const [logo, setLogo] = useState('');
@@ -18,6 +18,7 @@ export default function Layout() {
             <NavLink to="/new" className={link}><FilePlus2 size={16} />New Quotation</NavLink>
             <NavLink to="/quotations" className={link}><List size={16} />All Quotations</NavLink>
             <NavLink to="/settings" className={link}><Settings size={16} />Settings</NavLink>
+            <button type="button" onClick={session.logout} className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap text-white/75 hover:bg-white/10"><LogOut size={16} />Logout</button>
           </nav>
         </div>
       </header>

@@ -1,15 +1,28 @@
 # APS Fabrication - Simple Quotation Generator (demo)
 
-React + TypeScript + Vite + Tailwind | Node.js + Express | saved to a local file (no database) | jsPDF + AutoTable
+React + TypeScript + Vite + Tailwind | Node.js + Express | MongoDB Atlas (Mongoose) | jsPDF + AutoTable | password login
 
 Workflow: **Customer details -> choose a material (10 samples) -> specifications, quantity, rate -> automatic totals -> PDF preview -> download.**
-No login (demo mode). Quotations are saved in a file on this computer (`backend/data/db.json`); you can view, edit, delete and re-download them.
+Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a password first. PDFs are not stored: they are generated again from the saved quotation data whenever you view or download one.
 
 ## 1. Install and run on Windows
 
-Install **Node.js LTS** (20.19 or newer, https://nodejs.org). Then double-click **`setup.bat`** (installs packages and builds the app), and afterwards **`start.bat`**. Open http://localhost:4000
+Install **Node.js LTS** (20.19 or newer, https://nodejs.org).
 
-The 10 sample materials and default company settings are created automatically on the first start. **Backup:** copy the `backend\data` folder. If that file is deleted, the saved quotations are gone. Data lives only on this one computer.
+**1. Secrets file.** Copy `backend\.env.example` to `backend\.env` and fill in both values:
+
+```
+MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/aps?retryWrites=true&w=majority
+APP_PASSWORD=<the password people type on the login page>
+```
+
+* `MONGODB_URI`: in Atlas, **Connect > Drivers**. Put a database name (e.g. `aps`) after `.net/`. In **Network Access**, allow the IP address of this computer (and of Render, see below).
+* `APP_PASSWORD`: choose a long password. Changing it later logs every open browser out.
+* `backend/.env` is listed in `.gitignore` and must never be committed or shared. The server never prints the connection string or sends it to the browser.
+
+**2. Install and start.** Double-click **`setup.bat`** (installs packages and builds the app), then **`start.bat`**, and open http://localhost:4000. The server stops with a clear message if `MONGODB_URI` is missing or the database cannot be reached.
+
+On the first start the default materials, the 5 default finishes and the default company settings are created in MongoDB (only when those collections are empty).
 
 Manual equivalent (PowerShell):
 
@@ -20,6 +33,19 @@ cd ..\backend ; npm start          # http://localhost:4000
 ```
 
 Developer mode: `cd backend; npm run dev` and, in another window, `cd frontend; npm run dev` (http://localhost:5173).
+
+**Moving old data from the file version.** If you used the earlier version, your data is in `backend\data\db.json`. Copy it into MongoDB once:
+
+```powershell
+cd backend
+node scripts/migrate-json-to-mongo.js            # add --overwrite-settings to replace the company settings already in MongoDB
+```
+
+It is safe to run again: records already in MongoDB (same id, or a material/finish with the same name) are skipped.
+
+**Deploying on Render.** `render.yaml` builds the frontend and runs `node backend/src/server.js`. In the Render dashboard, open **Environment** and add `MONGODB_URI` and `APP_PASSWORD` (the values are never kept in the repository). In Atlas Network Access allow Render's outbound IP addresses (or 0.0.0.0/0 together with a strong database password).
+
+**Tests.** `cd backend; npm test`. Tests that need no database always run. The database tests run only when `TEST_MONGODB_URI` points to a **separate, disposable** database (they delete everything in it), e.g. `$env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test"; npm test`. Otherwise they are skipped.
 
 ## 2. The PDF
 
@@ -36,18 +62,22 @@ Each item prints: optional work title, "Using Materials:" with the material and 
 * **IFSC code**: your PDFs show `SBIN0004932` (JA520) and `SBIN007989` (VA091, VA096). I pre-filled the first (valid format). Confirm with your bank and fix it in Settings.
 * **Phone numbers** in the footer come from VA091/VA096. JA520 uses a different contact line (Chennai/Bangalore); edit it in Settings when needed.
 * **Signature**: the signature image from your sample PDF is pre-loaded in Settings and prints under "Yours faithfully". Untick "Print signature" or remove it if it should not print automatically.
-* **Materials:** the box starts with 10 sample materials (no prices or specifications). In a quotation, type in the Material name box to search by material name, grade or work title (results in A-Z order). Click **+** to save a new material (with the grade and work title typed in that item); click **-** next to a saved material to remove it from the list. Saved quotations are not affected by removing a material.
+* **Materials:** the box starts with sample materials (no prices; each has the unit used in your quotations). In a quotation, type in the Material name box to search by material name, grade or work title (results in A-Z order). Click **+** to save a new material (with the grade and work title typed in that item); click **-** next to a saved material to remove it from the list. Saved quotations are not affected by removing a material.
 * The form calls the number **Quotation number**; the printed PDF keeps the label "Ref.No:" exactly as in your reference PDFs.
 
 ## 4. Security
 
-No database and no credentials. Helmet, CORS limited to same-origin (optional `CORS_ORIGIN` env var for the dev server), rate limits (general and for write calls), server-side validation of every field and image, request-size limit, atomic file writes. There is no login, so run it only in a private demo environment and do not expose the port publicly.
+* **Login:** one shared password in the `APP_PASSWORD` environment variable (never in the code or the browser). A correct password returns a signed token (HMAC-SHA256, valid 12 hours) that the browser keeps in `sessionStorage` (cleared when the tab closes) and sends with every request. Every `/api` route except `/api/health` and `/api/login` answers 401 without a valid token, and the app shows the login page again. **Logout** forgets the token. Login attempts are limited to 10 per 15 minutes per IP address. If `APP_PASSWORD` is not set, the server refuses all data requests.
+* **Database:** the connection string comes only from `MONGODB_URI`; error messages and logs hide it.
+* Helmet security headers, CORS limited to same-origin (optional `CORS_ORIGIN` env var for the dev server), rate limits (general and for write calls), server-side validation of every field and image, request-size limit. Money is kept as decimal strings and calculated with integer maths (never floating point).
 
 ## 5. What was tested, and what was not
 
 Tested here (Linux sandbox):
 * Frontend type-check and production build.
-* 5 automated backend tests: validation, money maths, security headers, and a full create / read / search / edit / delete / concurrent-write / settings-snapshot cycle against the real file storage.
+* Backend tests without a database: validation, money maths, security headers, login gate (token, tampered/expired tokens, rate limit, missing APP_PASSWORD).
+* Backend tests against a real local MongoDB: seeding, create / read / search / edit / delete, concurrent writes, settings snapshot, materials and finishes (including duplicate protection under concurrent requests); the migration script (run twice: second run skips everything).
+* Not yet tested against MongoDB **Atlas** itself (needs your `backend/.env`).
 * The complete screen flow in a real browser (Chromium) against the real server: create, live totals, picture upload, PDF preview, save, download, edit, list, validation message, delete, phone-width layout. No console errors.
 * The PDF engine: your three quotations were re-created from their data and compared page by page with your originals; totals match (4,32,275 / 9,30,500 / 7,45,750).
 
@@ -55,10 +85,6 @@ Tested here (Linux sandbox):
 * Windows (`setup.bat` / `start.bat`), and Firefox, Safari or Edge. The PDF inside Chrome's own viewer (the headless test browser shows the preview frame blank).
 * Fonts: jsPDF's built-in Helvetica/Times are used instead of Calibri/Arial, so the look is very close but not pixel-identical.
 
-## 6. Deploying on Vercel (demo only)
+## 6. Deploying on Vercel (optional)
 
-`vercel.json` defines two services: `backend` (Express, public at `/api/*`) and `frontend` (Vite, everything else). There are no service-to-service calls, so no bindings are needed. Locally you can still use `start.bat`.
-
-**Storage warning:** on Vercel the app writes quotations to `/tmp`, which is temporary and not shared between instances. Saved quotations can disappear or differ between requests. This is acceptable for a demo only; a real deployment needs a database (the only file to change is `backend/src/store.js`).
-
-Not tested: the Vercel deployment itself (`vercel dev` / `vercel deploy` was not run).
+`vercel.json` serves the frontend and runs the Express API as a serverless function (`api/index.js`). Set `MONGODB_URI` and `APP_PASSWORD` in the Vercel project's Environment Variables. With MongoDB the data is now permanent on Vercel too. Not tested: the Vercel deployment itself.

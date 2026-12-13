@@ -1,107 +1,132 @@
 'use strict';
-// Simple file storage (no database). Everything lives in one JSON file: backend/data/db.json
-// Writes are queued one at a time and saved atomically (temp file + rename), so a crash cannot corrupt the file.
-const fs = require('fs');
-const path = require('path');
+// MongoDB storage (Mongoose). Same functions and response shapes as the old file store, so routes and frontend are unchanged.
+// Collections: quotations, materials, finishes, settings. Every _id is a string (UUID, or '1'.. for seeded rows).
+// The connection is opened lazily by the first call that needs it, so validation errors are answered without a database.
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const defaults = require('./defaults');
 
-// On Vercel only /tmp is writable (temporary, not shared between instances) - use a real database there.
-const FILE = process.env.DATA_FILE || (process.env.VERCEL ? path.join(require('os').tmpdir(), 'aps-db.json') : path.join(__dirname, '..', 'data', 'db.json'));
-let db = null;
-const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised'];
-const seedFinishes = () => FINISHES.map((name, i) => ({ _id: String(i + 1), name }));
-const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-let queue = Promise.resolve();
+const { Schema } = mongoose;
+const uuid = () => crypto.randomUUID();
+const base = { versionKey: false };
+const nameKey = (...parts) => parts.map((v) => String(v || '').trim().toLowerCase()).join('|');
 
-function fresh() {
-  return {
-    materials: defaults.MATERIALS.map((m, i) => ({ _id: String(i + 1), name: m.name, grade: '', workTitle: '', unit: m.unit, order: i })),
-    finishes: seedFinishes(),
-    settings: { company: defaults.company(), defaults: { notes: defaults.notes, specification: defaults.specification, gstPercent: defaults.gstPercent } },
-    quotations: [],
-  };
-}
-function load() {
-  if (db) return db;
-  if (fs.existsSync(FILE)) {
-    try { db = JSON.parse(fs.readFileSync(FILE, 'utf8')); }
-    catch (e) { throw new Error('Could not read ' + FILE + ' (' + e.message + '). Fix or delete that file.'); }
-    db.quotations ||= []; db.materials ||= fresh().materials; db.finishes ||= seedFinishes(); db.settings ||= fresh().settings;
-  } else { db = fresh(); save(); }
-  return db;
-}
-function save() {
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  const tmp = FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, FILE);
-}
-// Run a change one at a time; the mutator edits the loaded data, then it is saved.
-function mutate(fn) {
-  const run = queue.then(() => { const r = fn(load()); save(); return r; });
-  queue = run.catch(() => {});
-  return run;
-}
+const Material = mongoose.model('Material', new Schema({
+  _id: { type: String, default: uuid }, name: String, grade: String, workTitle: String, unit: String, order: Number,
+  key: { type: String, unique: true }, // name|grade|workTitle, lower-case: blocks duplicates even under concurrent requests
+}, { ...base, collection: 'materials' }));
+
+const Finish = mongoose.model('Finish', new Schema({
+  _id: { type: String, default: uuid }, name: String, key: { type: String, unique: true },
+}, { ...base, collection: 'finishes' }));
+
+const Setting = mongoose.model('Setting', new Schema({ _id: String, company: Object, defaults: Object }, { ...base, collection: 'settings', minimize: false }));
+
+// Quotations keep the exact shape the API validated (strict: false), with ISO-string timestamps as before.
+const quotationSchema = new Schema({ _id: { type: String, default: uuid } }, { ...base, collection: 'quotations', strict: false, minimize: false });
+quotationSchema.index({ createdAt: -1 });
+quotationSchema.index({ refNumber: 1 });
+quotationSchema.index({ 'customer.name': 1 });
+const Quotation = mongoose.model('Quotation', quotationSchema);
+
+const SETTINGS_ID = 'app';
+const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised'];
+const dbError = (msg) => Object.assign(new Error(msg), { status: 503, expose: true });
+const redact = (msg) => String(msg).replace(/mongodb(\+srv)?:\/\/\S+/gi, 'mongodb://<hidden>');
+const isDup = (e) => e && (e.code === 11000 || e.code === 11001);
 const isId = (id) => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id);
-const clone = (x) => JSON.parse(JSON.stringify(x));
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+const strip = ({ key, ...rest }) => rest; // eslint-disable-line no-unused-vars
+
+/** Adds the starter materials, finishes and settings when they are missing. Safe to run any number of times. */
+async function seed() {
+  const ignoreDup = (p) => p.catch((e) => { if (!isDup(e) && !(e.writeErrors || []).every(isDup)) throw e; });
+  if (!(await Material.estimatedDocumentCount())) {
+    await ignoreDup(Material.insertMany(defaults.MATERIALS.map((m, i) => ({ _id: String(i + 1), name: m.name, grade: '', workTitle: '', unit: m.unit, order: i, key: nameKey(m.name, '', '') })), { ordered: false }));
+  }
+  if (!(await Finish.estimatedDocumentCount())) {
+    await ignoreDup(Finish.insertMany(FINISHES.map((name, i) => ({ _id: String(i + 1), name, key: nameKey(name) })), { ordered: false }));
+  }
+  await Setting.updateOne({ _id: SETTINGS_ID },
+    { $setOnInsert: { company: defaults.company(), defaults: { notes: defaults.notes, specification: defaults.specification, gstPercent: defaults.gstPercent } } },
+    { upsert: true });
+}
+
+let ready = null;
+/** Connects once (cached; also across warm serverless calls), builds indexes and seeds. */
+function connect({ seed: doSeed = true } = {}) {
+  if (ready) return ready;
+  const uri = process.env.MONGODB_URI;
+  if (!uri) return Promise.reject(dbError('Database is not configured: MONGODB_URI is not set. Add it to backend/.env (see backend/.env.example) or to the Render environment.'));
+  ready = (async () => {
+    try { await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 }); }
+    catch (e) {
+      // Details go to the server log only, with any connection string removed. The API answer stays generic.
+      console.error('MongoDB connection failed: ' + redact(e.message));
+      throw dbError('Could not connect to the database. Check MONGODB_URI and the Atlas Network Access list (details are in the server log).');
+    }
+    await Promise.all([Material, Finish, Setting, Quotation].map((M) => M.init()));
+    if (doSeed) await seed();
+  })();
+  ready.catch(() => { ready = null; mongoose.disconnect().catch(() => {}); }); // allow a retry on the next request
+  return ready;
+}
+const db = () => connect();
 
 module.exports = {
-  FILE,
-  init: () => { load(); },
-  materials: () => clone(load().materials).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
-  addMaterial: (m) => mutate((d) => {
-    const key = (x) => [x.name, x.grade, x.workTitle].map((v) => String(v || '').trim().toLowerCase()).join('|');
-    if (d.materials.some((x) => key(x) === key(m))) return null;
-    if (d.materials.length >= 500) throw Object.assign(new Error('Material list is full (500). Remove some first.'), { status: 400 });
-    const doc = { _id: crypto.randomUUID(), name: m.name, grade: m.grade, workTitle: m.workTitle, unit: m.unit || '', order: d.materials.length };
-    d.materials.push(doc); return clone(doc);
-  }),
-  removeMaterial: (id) => mutate((d) => {
-    const i = d.materials.findIndex((x) => x._id === id);
-    if (i < 0) return false;
-    d.materials.splice(i, 1); return true;
-  }),
-  finishes: () => clone(load().finishes).sort(byName),
-  addFinish: (name) => mutate((d) => {
-    const key = String(name || '').trim().toLowerCase();
-    if (d.finishes.some((x) => x.name.trim().toLowerCase() === key)) return null;
-    if (d.finishes.length >= 200) throw Object.assign(new Error('Finish list is full (200). Remove some first.'), { status: 400 });
-    const doc = { _id: crypto.randomUUID(), name: String(name).trim() };
-    d.finishes.push(doc); return clone(doc);
-  }),
-  removeFinish: (id) => mutate((d) => {
-    const i = d.finishes.findIndex((x) => x._id === id);
-    if (i < 0) return false;
-    d.finishes.splice(i, 1); return true;
-  }),
-  getSettings: () => clone(load().settings),
-  saveSettings: (s) => mutate((d) => { d.settings = s; return clone(d.settings); }),
-  total: () => load().quotations.length,
-  list: (q, limit) => {
-    const needle = q.toLowerCase();
-    const rows = load().quotations
-      .filter((x) => !needle || [x.refNumber, x.customer?.name, x.projectName].some((v) => String(v || '').toLowerCase().includes(needle)))
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, limit)
-      .map((x) => ({ _id: x._id, refNumber: x.refNumber, date: x.date, customer: { name: x.customer?.name }, projectName: x.projectName, grandTotal: x.grandTotal, createdAt: x.createdAt, updatedAt: x.updatedAt }));
+  models: { Material, Finish, Setting, Quotation },
+  connect, seed, isDup, nameKey,
+  init: () => connect(),
+  close: async () => { ready = null; await mongoose.disconnect(); },
+
+  materials: async () => { await db(); return (await Material.find({}, { key: 0 }).lean()).sort(byName); },
+  addMaterial: async (m) => {
+    await db();
+    if ((await Material.estimatedDocumentCount()) >= 500) throw Object.assign(new Error('Material list is full (500). Remove some first.'), { status: 400 });
+    try {
+      const doc = await Material.create({ name: m.name, grade: m.grade, workTitle: m.workTitle, unit: m.unit || '', order: Date.now(), key: nameKey(m.name, m.grade, m.workTitle) });
+      return strip(doc.toObject());
+    } catch (e) { if (isDup(e)) return null; throw e; }
+  },
+  removeMaterial: async (id) => { await db(); return (await Material.deleteOne({ _id: String(id) })).deletedCount === 1; },
+
+  finishes: async () => { await db(); return (await Finish.find({}, { key: 0 }).lean()).sort(byName); },
+  addFinish: async (name) => {
+    await db();
+    if ((await Finish.estimatedDocumentCount()) >= 200) throw Object.assign(new Error('Finish list is full (200). Remove some first.'), { status: 400 });
+    try { return strip((await Finish.create({ name: String(name).trim(), key: nameKey(name) })).toObject()); }
+    catch (e) { if (isDup(e)) return null; throw e; }
+  },
+  removeFinish: async (id) => { await db(); return (await Finish.deleteOne({ _id: String(id) })).deletedCount === 1; },
+
+  getSettings: async () => { await db(); const s = await Setting.findById(SETTINGS_ID, { _id: 0 }).lean(); return s; },
+  saveSettings: async (s) => {
+    await db();
+    return Setting.findOneAndUpdate({ _id: SETTINGS_ID }, { $set: { company: s.company, defaults: s.defaults } }, { upsert: true, returnDocument: 'after', projection: { _id: 0 } }).lean();
+  },
+
+  total: async () => { await db(); return Quotation.estimatedDocumentCount(); },
+  list: async (q, limit) => {
+    await db();
+    const filter = q ? { $or: ['refNumber', 'customer.name', 'projectName'].map((f) => ({ [f]: { $regex: esc(q), $options: 'i' } })) } : {};
+    const rows = await Quotation.find(filter, { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, updatedAt: 1 }).sort({ createdAt: -1 }).limit(limit).lean();
     return rows;
   },
-  get: (id) => { const x = isId(id) && load().quotations.find((r) => r._id === id); return x ? clone(x) : null; },
-  create: (data) => mutate((d) => {
+  get: async (id) => { if (!isId(id)) return null; await db(); return Quotation.findById(id).lean(); },
+  create: async (data) => {
+    await db();
     const now = new Date().toISOString();
-    const doc = { ...data, _id: crypto.randomUUID(), createdAt: now, updatedAt: now };
-    d.quotations.push(doc); return clone(doc);
-  }),
-  update: (id, data) => mutate((d) => {
-    const i = isId(id) ? d.quotations.findIndex((r) => r._id === id) : -1;
-    if (i < 0) return null;
-    const old = d.quotations[i];
-    d.quotations[i] = { ...data, _id: old._id, createdAt: old.createdAt, updatedAt: new Date().toISOString() };
-    return clone(d.quotations[i]);
-  }),
-  remove: (id) => mutate((d) => {
-    const i = isId(id) ? d.quotations.findIndex((r) => r._id === id) : -1;
-    if (i < 0) return false;
-    d.quotations.splice(i, 1); return true;
-  }),
+    const doc = await Quotation.create({ ...data, _id: uuid(), createdAt: now, updatedAt: now });
+    return doc.toObject();
+  },
+  update: async (id, data) => {
+    if (!isId(id)) return null; await db();
+    const old = await Quotation.findById(id, { createdAt: 1 }).lean();
+    if (!old) return null;
+    return Quotation.findOneAndReplace({ _id: id }, { ...data, _id: id, createdAt: old.createdAt, updatedAt: new Date().toISOString() }, { returnDocument: 'after' }).lean();
+  },
+  remove: async (id) => { if (!isId(id)) return false; await db(); return (await Quotation.deleteOne({ _id: id })).deletedCount === 1; },
+
+  isId,
 };

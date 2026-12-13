@@ -1,0 +1,239 @@
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { amountInWords, inr, lineAmount, totals } from './money';
+import type { Item, Quotation } from './types';
+
+/**
+ * Builds the APS Fabrication quotation PDF (A4) from a saved quotation.
+ * Layout follows the three supplied reference PDFs (VA091, VA096, JA520):
+ * centred logo, rule, Ref/Date, To + Account Details, SUBJECT, yellow table, GRAND TOTAL, words, Notes, signature,
+ * address footer on every page, "Page X of N PTO" labels.
+ */
+const PW = 595.28, PH = 841.89, ML = 40, MR = 40, TW = PW - ML - MR;
+const COLS = [40, 255, 66, 66, TW - 40 - 255 - 66 - 66];
+const YELLOW: [number, number, number] = [255, 217, 102];
+const BLACK: [number, number, number] = [0, 0, 0];
+const BODY_TOP = 100, BODY_BOTTOM = PH - 82;
+const PAD = 8, DESC_W = COLS[1] - 2 * PAD;
+const FS = 8.5, LH = 11.5;
+
+type Block = { h: number; draw: (doc: jsPDF, x: number, y: number) => void };
+
+const ddmmyyyy = (iso: string) => { const [y, m, d] = (iso || '').slice(0, 10).split('-'); return y && m && d ? `${d}/${m}/${y}` : iso; };
+const lines = (doc: jsPDF, text: string, w: number) => (text ? doc.splitTextToSize(text, w) as string[] : []);
+const formatQty = (it: Item) => (it.unit.trim().toLowerCase() === 'ls' ? 'Ls' : [it.qty, it.unit].filter((x) => x.trim()).join(' '));
+
+function underlined(doc: jsPDF, text: string, x: number, y: number) {
+  doc.text(text, x, y); const w = doc.getTextWidth(text); doc.setLineWidth(0.6); doc.line(x, y + 1.6, x + w, y + 1.6);
+}
+function bullet(style: Item['listStyle'], i: number) { return style === 'number' ? `${i + 1}.` : style === 'alpha' ? `${String.fromCharCode(97 + (i % 26))})` : ''; }
+
+/** Turns one quotation item into drawable blocks (lines, headings, images) so long items can split across pages. */
+function describe(doc: jsPDF, it: Item): Block[] {
+  const out: Block[] = [];
+  const text = (t: string, o: { bold?: boolean; ul?: boolean; indent?: number; size?: number; gap?: number } = {}) => {
+    const size = o.size ?? FS; doc.setFont('helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(size);
+    const indent = o.indent ?? 0;
+    for (const ln of lines(doc, t, DESC_W - indent))
+      out.push({ h: size * 1.35, draw: (d, x, y) => { d.setFont('helvetica', o.bold ? 'bold' : 'normal'); d.setFontSize(size); d.setTextColor(0); if (o.ul) underlined(d, ln, x + indent, y + size); else d.text(ln, x + indent, y + size); } });
+  };
+  const gap = (h: number) => out.push({ h, draw: () => {} });
+
+  if (it.workTitle.trim()) { text(it.workTitle.trim(), { bold: true, ul: true, size: 9 }); gap(5); }
+
+  const attrs = [['Grade', it.grade], ['Thickness', it.thickness], ['Size', it.size], ['Finish', it.finish]].filter(([, v]) => v.trim()).map(([k, v]) => `${k}: ${v.trim()}`);
+  const matLine = it.materialName.trim() ? it.materialName.trim() + (attrs.length ? ` (${attrs.join(', ')})` : '') : attrs.join(', ');
+  const matLines = [matLine, ...it.description.split('\n').map((l) => l.trim())].filter(Boolean);
+  if (matLines.length) {
+    if (it.materialsHeading) { text('Using Materials:', { bold: true, ul: true }); gap(3); }
+    matLines.forEach((l, i) => {
+      const b = bullet(it.listStyle, i);
+      const ind = b ? 16 : 0;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(FS);
+      lines(doc, l, DESC_W - ind - 6).forEach((ln, k) => out.push({ h: FS * 1.4, draw: (d, x, y) => { d.setFont('helvetica', 'normal'); d.setFontSize(FS); d.setTextColor(0); if (k === 0 && b) d.text(b, x + 6, y + FS); d.text(ln, x + 6 + ind, y + FS); } }));
+    });
+  }
+
+  if (it.images.length) {
+    gap(4);
+    const props = it.images.map((src) => { try { return doc.getImageProperties(src); } catch { return null; } });
+    const ok = it.images.map((src, i) => ({ src, p: props[i] })).filter((o) => o.p) as { src: string; p: { width: number; height: number } }[];
+    if (ok.length) {
+      let H = 100; const GAPX = 6;
+      const total = (h: number) => ok.reduce((t, o) => t + (o.p.width / o.p.height) * h, 0) + GAPX * (ok.length - 1);
+      if (total(H) > DESC_W) H = (H * (DESC_W - GAPX * (ok.length - 1))) / total(H) * 1 || H;
+      if (total(H) > DESC_W) H = H * (DESC_W / total(H));
+      out.push({ h: H + 4, draw: (d, x, y) => { let cx = x; for (const o of ok) { const w = (o.p.width / o.p.height) * H; try { d.addImage(o.src, cx, y, w, H, undefined, 'FAST'); } catch { /* skip bad image */ } cx += w + GAPX; } } });
+    }
+    gap(2);
+  }
+
+  if (it.specification.trim()) {
+    gap(5); if (it.specHeading) text('Specification:', { bold: true, ul: true }); text(it.specification.trim());
+  }
+  return out;
+}
+
+/** Packs blocks into table rows so that no single row is taller than a page. */
+function pack(blocks: Block[], max: number): Block[][] {
+  const rows: Block[][] = [[]]; let h = 0;
+  for (const b of blocks) { if (h + b.h > max && rows[rows.length - 1].length) { rows.push([]); h = 0; } rows[rows.length - 1].push(b); h += b.h; }
+  return rows;
+}
+
+export function buildQuotationPdf(q: Quotation): jsPDF {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', compress: true });
+  const co = q.company;
+  doc.setProperties({ title: `Quotation ${q.refNumber}`, author: co.name });
+  const logoBox = (page1: boolean) => {
+    if (!co.logo) return;
+    try {
+      const p = doc.getImageProperties(co.logo); const boxW = page1 ? 112 : 92, boxH = page1 ? 70 : 56;
+      const s = Math.min(boxW / p.width, boxH / p.height); const w = p.width * s, h = p.height * s;
+      doc.addImage(co.logo, (PW - w) / 2, page1 ? 16 : 14, w, h, undefined, 'FAST');
+    } catch { /* ignore a broken logo */ }
+  };
+
+  // ---------- first page header
+  logoBox(true);
+  doc.setDrawColor(0); doc.setLineWidth(0.9); doc.line(ML + 4, 94, PW - MR - 14, 94);
+  let y = 112;
+  doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(0);
+  doc.text(`Ref.No: ${q.refNumber}`, ML + 12, y);
+  doc.setFont('helvetica', 'normal').text(`Date: ${ddmmyyyy(q.date)}`, 422, y);
+
+  const leftX = ML + 12; let ly = y + 16;
+  doc.setFont('helvetica', 'bold').setFontSize(9).text('To,', leftX, ly); ly += 13;
+  doc.setFontSize(9.5);
+  for (const ln of lines(doc, q.customer.name, 340)) { doc.text(ln, leftX, ly); ly += 12.5; }
+  doc.setFontSize(9);
+  for (const ln of lines(doc, q.customer.address, 340)) { doc.text(ln, leftX, ly); ly += 12.5; }
+  if (q.customer.mobile.trim()) { doc.text(`Mobile: ${q.customer.mobile.trim()}`, leftX, ly); ly += 12.5; }
+
+  // account details (right)
+  let ay = y + 28; const ax = 422;
+  doc.setFont('times', 'bold').setFontSize(9.5); underlined(doc, 'Account Details', ax + 6, ay); ay += 15;
+  doc.setFont('helvetica', 'normal').setFontSize(8.3);
+  const acc = [co.bankName && `Name:- ${co.bankName}`, co.accountNo && `Account No: -${co.accountNo}`, co.ifsc && `IFSC Code:- ${co.ifsc}`, co.branch && `Branch: - ${co.branch}`].filter(Boolean) as string[];
+  for (const l of acc) { doc.text(l, ax, ay); ay += 13; }
+
+  let hy = Math.max(ly, ay) + 4;
+  if (q.projectAddress.trim() || q.projectName.trim()) {
+    hy += 6; doc.setFont('helvetica', 'bold').setFontSize(9); underlined(doc, 'PROJECT ADDRESS', leftX, hy); hy += 13;
+    if (q.projectName.trim()) for (const ln of lines(doc, q.projectName.trim(), 340)) { doc.text(ln, leftX, hy); hy += 12.5; }
+    for (const ln of lines(doc, q.projectAddress, 340)) { doc.text(ln, leftX, hy); hy += 12.5; }
+  }
+  hy += 14;
+  doc.setFont('times', 'bold').setFontSize(9.5);
+  const subj = ' ' + (q.subject || 'QUOTATION FOR FABRICATION WORK'); const lab = 'SUBJECT:';
+  const sw = doc.getTextWidth(lab) + doc.getTextWidth(subj); const sx = Math.max(ML, (PW - sw) / 2);
+  underlined(doc, lab, sx, hy); doc.text(subj, sx + doc.getTextWidth(lab), hy);
+  const tableStart = hy + 16;
+
+  // ---------- table
+  const rowsBlocks = new Map<number, Block[]>();
+  const body: any[] = [];
+  const cellBase = { halign: 'center' as const, valign: 'top' as const, font: 'helvetica', fontStyle: 'bold' as const, fontSize: 9, textColor: 0, cellPadding: { top: PAD, bottom: PAD, left: 2, right: 2 } };
+  const maxRow = BODY_BOTTOM - BODY_TOP - 30;
+  q.items.forEach((it, i) => {
+    const blocks = describe(doc, it);
+    const chunks = pack(blocks, maxRow - 2 * PAD);
+    chunks.forEach((chunk, k) => {
+      rowsBlocks.set(body.length, chunk);
+      const first = k === 0; const ls = it.unit.trim().toLowerCase() === 'ls';
+      body.push([
+        { content: first ? `${i + 1}.` : '', styles: cellBase },
+        { content: '', styles: { ...cellBase, minCellHeight: chunk.reduce((t, b) => t + b.h, 0) + 2 * PAD } },
+        { content: first ? formatQty(it) : '', styles: cellBase },
+        { content: first && !ls ? it.rate : '', styles: cellBase },
+        { content: first ? it.amount : '', styles: cellBase },
+      ]);
+    });
+  });
+  // filler so short quotations still look like the printed form
+  const usedH = [...rowsBlocks.values()].reduce((t, r) => t + r.reduce((s, b) => s + b.h, 0) + 2 * PAD, 0);
+  body.push([{ content: '', styles: { minCellHeight: Math.max(24, 330 - usedH) } }, '', '', '', '']);
+
+  const gstOn = Number(q.gstPercent || 0) > 0;
+  const foot: any[] = [];
+  const totalStyle = { halign: 'center' as const, valign: 'middle' as const, fontStyle: 'bold' as const, font: 'helvetica', fontSize: 9.5, fillColor: false as const, textColor: 0, lineWidth: 0.7, lineColor: BLACK, minCellHeight: 22 };
+  if (gstOn) {
+    foot.push([{ content: 'SUBTOTAL', colSpan: 4, styles: totalStyle }, { content: inr(q.subtotal), styles: totalStyle }]);
+    foot.push([{ content: `GST @ ${Number(q.gstPercent)}%`, colSpan: 4, styles: totalStyle }, { content: inr(q.gstAmount), styles: totalStyle }]);
+  }
+  foot.push([{ content: 'GRAND TOTAL', colSpan: 4, styles: totalStyle }, { content: inr(q.grandTotal), styles: totalStyle }]);
+
+  const bottoms = new Map<number, number>();
+  autoTable(doc, {
+    startY: tableStart, margin: { left: ML, right: MR, top: BODY_TOP, bottom: 82 }, tableWidth: TW,
+    head: [['Sl. No', 'Description of the works', 'Qty', 'Rate', 'Amount']],
+    body, foot, showHead: 'firstPage', showFoot: 'lastPage',
+    theme: 'plain', rowPageBreak: 'avoid',
+    styles: { font: 'helvetica', fontSize: 9, textColor: 0, lineColor: BLACK, lineWidth: 0, overflow: 'linebreak' },
+    headStyles: { fillColor: YELLOW, textColor: 0, fontStyle: 'bold', fontSize: 10, halign: 'center', valign: 'middle', lineWidth: 0.7, lineColor: BLACK, minCellHeight: 25 },
+    columnStyles: { 0: { cellWidth: COLS[0] }, 1: { cellWidth: COLS[1] }, 2: { cellWidth: COLS[2] }, 3: { cellWidth: COLS[3] }, 4: { cellWidth: COLS[4] } },
+    didParseCell: (d) => { if (d.section === 'body') d.cell.styles.lineWidth = { left: 0.7, right: 0.7, top: 0, bottom: 0 } as any; },
+    didDrawCell: (d) => {
+      if (d.section === 'body') { const pg = (doc as any).getCurrentPageInfo().pageNumber; bottoms.set(pg, Math.max(bottoms.get(pg) ?? 0, d.cell.y + d.cell.height)); }
+      if (d.section !== 'body' || d.column.index !== 1) return;
+      const blocks = rowsBlocks.get(d.row.index); if (!blocks) return;
+      let yy = d.cell.y + PAD; for (const b of blocks) { b.draw(doc, d.cell.x + PAD, yy); yy += b.h; }
+    },
+  });
+
+  // close the table at the bottom of every page that carries body rows (rows have no horizontal rules)
+  // (autotable draws the foot's own borders, which close the table on its last page)
+  const lastTable = (doc as any).lastAutoTable;
+  const lastPage = doc.getNumberOfPages();
+  bottoms.forEach((by, pg) => { doc.setPage(pg); doc.setDrawColor(0).setLineWidth(0.7).line(ML, by, ML + TW, by); });
+  doc.setPage(lastPage);
+  let cursor: number = lastTable.finalY;
+
+  const ensure = (h: number) => { if (cursor + h > BODY_BOTTOM) { doc.addPage(); cursor = BODY_TOP - 8; } };
+
+  // ---------- words, notes, signature
+  ensure(30);
+  doc.setFont('helvetica', 'bold').setFontSize(9.5).setTextColor(0);
+  const words = `Rupees in words: ${amountInWords(q.grandTotal)}`;
+  cursor += 14;
+  for (const ln of lines(doc, words, TW)) { doc.text(ln, ML + 2, cursor); cursor += 12.5; }
+
+  const noteLines = q.notes.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (noteLines.length) {
+    ensure(46); cursor += 12;
+    doc.setFont('helvetica', 'bold').setFontSize(8.5); underlined(doc, 'Notes:', ML + 2, cursor); cursor += 14;
+    let n = 0;
+    for (const raw of noteLines) {
+      const isBullet = /^[•\-*]\s*/.test(raw); const t = raw.replace(/^[•\-*]\s*/, '');
+      doc.setFont('helvetica', 'normal').setFontSize(8.5);
+      const ls = lines(doc, t, 400 - (isBullet ? 14 : 0)); ensure(ls.length * 11.5 + 2);
+      if (!isBullet) { n++; doc.text(`${n}.`, ML + 16, cursor); }
+      else doc.text('•', ML + 34, cursor);
+      for (const l of ls) { doc.text(l, ML + (isBullet ? 46 : 36), cursor); cursor += 11.5; }
+      cursor += 2;
+    }
+  }
+  ensure(co.showSignature && co.signature ? 90 : 50); cursor += 20;
+  doc.setFont('helvetica', 'bold').setFontSize(8.5).text('Yours faithfully', 440, cursor);
+  if (co.showSignature && co.signature) { try { doc.addImage(co.signature, 'PNG', 438, cursor + 4, 78, 39, undefined, 'FAST'); } catch { /* ignore */ } cursor += 48; }
+
+  // ---------- every page: logo (pages 2+), footer, page label
+  const N = doc.getNumberOfPages();
+  for (let p = 1; p <= N; p++) {
+    doc.setPage(p);
+    if (p > 1) logoBox(false);
+    doc.setFont('helvetica', 'bold').setFontSize(7.5).setTextColor(0);
+    let fy = PH - 66;
+    for (const ln of lines(doc, co.address, 470)) { doc.text(ln, PW / 2, fy, { align: 'center' }); fy += 9.5; }
+    if (co.email) { doc.setTextColor(5, 80, 190); const w = doc.getTextWidth(co.email); doc.textWithLink(co.email, (PW - w) / 2, fy, { url: `mailto:${co.email}` }); doc.setLineWidth(0.5).setDrawColor(5, 80, 190).line((PW - w) / 2, fy + 1.3, (PW + w) / 2, fy + 1.3); doc.setTextColor(0); fy += 9.5; }
+    for (const ln of lines(doc, co.contactLine, 470)) { doc.text(ln, PW / 2, fy, { align: 'center' }); fy += 9.5; }
+    doc.setFontSize(7.5).setFont('helvetica', p === N ? 'normal' : 'bold').text(p < N ? `Page ${p} of ${N} PTO` : `Page ${p} of ${N}....`, PW - MR - 2, PH - 24, { align: 'right' });
+  }
+  return doc;
+}
+
+export const recompute = (q: Quotation): Quotation => {
+  const items = q.items.map((it) => ({ ...it, amount: lineAmount(it.qty, it.rate, it.unit) }));
+  const t = totals(items.map((i) => i.amount), q.gstPercent || '0');
+  return { ...q, items, subtotal: t.subtotal, gstAmount: t.gst, grandTotal: t.grand };
+};

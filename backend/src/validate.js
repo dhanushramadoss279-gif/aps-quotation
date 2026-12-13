@@ -1,0 +1,59 @@
+'use strict';
+const { lineAmount, totals } = require('./money');
+class ValidationError extends Error { constructor(msg) { super(msg); this.status = 400; } }
+
+const str = (v, max, label, { required = false } = {}) => {
+  const t = v === undefined || v === null ? '' : String(v);
+  if (t.length > max) throw new ValidationError(`${label} is too long (max ${max} characters).`);
+  if (required && !t.trim()) throw new ValidationError(`${label} is required.`);
+  return t;
+};
+const img = (v, label, max = 700_000) => {
+  if (v === '' || v === undefined || v === null) return '';
+  if (typeof v !== 'string' || !/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(v)) throw new ValidationError(`${label} must be a PNG or JPEG image.`);
+  if (v.length > max) throw new ValidationError(`${label} is too large.`);
+  return v;
+};
+const num = (v, label) => { const t = String(v ?? '').trim(); if (t !== '' && !/^\d+(\.\d+)?$/.test(t)) throw new ValidationError(`${label} must be a positive number.`); return t; };
+
+function company(c = {}) {
+  return {
+    name: str(c.name, 120, 'Company name', { required: true }), tagline: str(c.tagline, 160, 'Tagline'), established: str(c.established, 10, 'Established'),
+    address: str(c.address, 400, 'Address'), phone: str(c.phone, 80, 'Phone'), email: str(c.email, 120, 'Email'), contactLine: str(c.contactLine, 300, 'Contact line'),
+    logo: img(c.logo, 'Logo'), signature: img(c.signature, 'Signature'), showSignature: c.showSignature !== false,
+    bankName: str(c.bankName, 120, 'Bank name'), accountNo: str(c.accountNo, 40, 'Account number'), ifsc: str(c.ifsc, 20, 'IFSC'), branch: str(c.branch, 120, 'Branch'),
+  };
+}
+
+function quotation(b, companySnapshot) {
+  if (!b || typeof b !== 'object') throw new ValidationError('Invalid request.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.date))) throw new ValidationError('Quotation date is invalid.');
+  const cust = b.customer ?? {};
+  if (!Array.isArray(b.items) || b.items.length === 0) throw new ValidationError('Add at least one item.');
+  if (b.items.length > 60) throw new ValidationError('Too many items (max 60).');
+  const items = b.items.map((it, i) => {
+    const n = i + 1;
+    const images = Array.isArray(it.images) ? it.images : [];
+    if (images.length > 3) throw new ValidationError(`Item ${n}: at most 3 images.`);
+    const out = {
+      workTitle: str(it.workTitle, 200, `Item ${n} title`), materialName: str(it.materialName, 120, `Item ${n} material`), grade: str(it.grade, 80, `Item ${n} grade`),
+      thickness: str(it.thickness, 80, `Item ${n} thickness`), size: str(it.size, 120, `Item ${n} size`), finish: str(it.finish, 120, `Item ${n} finish`),
+      description: str(it.description, 3000, `Item ${n} description`), materialsHeading: it.materialsHeading !== false, specHeading: it.specHeading !== false,
+      listStyle: ['number', 'alpha', 'none'].includes(it.listStyle) ? it.listStyle : 'number', specification: str(it.specification, 3000, `Item ${n} specification`),
+      images: images.map((x, k) => img(x, `Item ${n} image ${k + 1}`)), qty: num(it.qty, `Item ${n} quantity`), unit: str(it.unit, 20, `Item ${n} unit`), rate: num(it.rate, `Item ${n} rate`),
+    };
+    out.amount = lineAmount(out.qty, out.rate, out.unit);
+    if (out.amount === null) throw new ValidationError(`Item ${n}: quantity or rate is invalid.`);
+    return out;
+  });
+  const gstPercent = num(b.gstPercent ?? '0', 'GST %') || '0';
+  if (Number(gstPercent) > 100) throw new ValidationError('GST % cannot exceed 100.');
+  const t = totals(items.map((x) => x.amount), gstPercent);
+  return {
+    refNumber: str(b.refNumber, 40, 'Quotation number', { required: true }).trim(), date: b.date, subject: str(b.subject, 200, 'Subject') || 'QUOTATION FOR FABRICATION WORK',
+    customer: { name: str(cust.name, 200, 'Customer name', { required: true }), address: str(cust.address, 500, 'Customer address'), mobile: str(cust.mobile, 40, 'Mobile number') },
+    projectName: str(b.projectName, 200, 'Project name'), projectAddress: str(b.projectAddress, 600, 'Project address'),
+    items, gstPercent, notes: str(b.notes, 4000, 'Notes'), company: companySnapshot, ...t,
+  };
+}
+module.exports = { ValidationError, company, quotation, str };

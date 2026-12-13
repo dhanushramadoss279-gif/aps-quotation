@@ -1,0 +1,27 @@
+import { NavLink, Outlet } from 'react-router-dom';
+import { FilePlus2, LayoutDashboard, List, Settings } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+
+export default function Layout() {
+  const [logo, setLogo] = useState('');
+  useEffect(() => { api.settings().then((s) => setLogo(s.company.logo)).catch(() => {}); }, []);
+  const link = ({ isActive }: { isActive: boolean }) => `flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap ${isActive ? 'bg-white/15 text-white' : 'text-white/75 hover:bg-white/10'}`;
+  return (
+    <div className="min-h-screen flex flex-col">
+      <header className="bg-primary text-white sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex items-center gap-3 flex-wrap">
+          <NavLink to="/" className="flex items-center gap-3 mr-2"><span className="bg-white rounded-md p-1 w-12 h-10 flex items-center justify-center">{logo && <img src={logo} alt="APS Fabrication" className="max-h-full max-w-full object-contain" />}</span>
+            <span className="leading-tight"><b className="block">APS Fabrication</b><span className="text-[11px] text-white/60">Quotation Generator (demo)</span></span></NavLink>
+          <nav className="flex gap-1 overflow-x-auto ml-auto">
+            <NavLink to="/" end className={link}><LayoutDashboard size={16} />Dashboard</NavLink>
+            <NavLink to="/new" className={link}><FilePlus2 size={16} />New Quotation</NavLink>
+            <NavLink to="/quotations" className={link}><List size={16} />All Quotations</NavLink>
+            <NavLink to="/settings" className={link}><Settings size={16} />Settings</NavLink>
+          </nav>
+        </div>
+      </header>
+      <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-6"><Outlet /></main>
+    </div>
+  );
+}

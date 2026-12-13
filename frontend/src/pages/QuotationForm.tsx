@@ -5,7 +5,7 @@ import { api, Material, Settings } from '../api';
 import MaterialPicker from '../components/MaterialPicker';
 import { amountInWords, inr, lineAmount, totals } from '../lib/money';
 import { usePdfUrl } from '../lib/pdfView';
-import { blankItem, Item, Quotation, UNITS } from '../lib/types';
+import { blankItem, FINISHES, Item, Quotation, UNITS } from '../lib/types';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -40,7 +40,7 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
         <Field label="Thickness" className="sm:col-span-2"><input className="input" value={it.thickness} onChange={(e) => onChange({ thickness: e.target.value })} placeholder="e.g. 2 mm" /></Field>
         <Field label="Size" className="sm:col-span-2"><input className="input" value={it.size} onChange={(e) => onChange({ size: e.target.value })} placeholder="e.g. 50 x 50 mm" /></Field>
-        <Field label="Finish" className="sm:col-span-2"><input className="input" value={it.finish} onChange={(e) => onChange({ finish: e.target.value })} /></Field>
+        <Field label="Finish" className="sm:col-span-2"><input className="input" list="finishes" placeholder="Pick or type" value={it.finish} onChange={(e) => onChange({ finish: e.target.value })} /></Field>
         <Field label="Work title (optional, bold on PDF)" className="sm:col-span-6"><input className="input" value={it.workTitle} onChange={(e) => onChange({ workTitle: e.target.value })} placeholder="e.g. GUTTER" /></Field>
         <Field label="Description (one line per entry)" className="sm:col-span-6"><textarea className="input" rows={3} value={it.description} onChange={(e) => onChange({ description: e.target.value })} placeholder="Extra material lines or details" /></Field>
         <div className="sm:col-span-6 flex flex-wrap gap-x-6 gap-y-2 items-center text-sm">
@@ -106,6 +106,7 @@ export default function QuotationForm() {
     <h1 className="text-2xl font-bold text-primary mb-1">{id ? 'Edit Quotation' : 'New Quotation'}</h1>
     <p className="text-sm text-muted mb-4">Customer details, then materials with specifications, quantity and rate. Totals update as you type.</p>
     <datalist id="units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
+    <datalist id="finishes">{FINISHES.map((u) => <option key={u} value={u} />)}</datalist>
     <div className="space-y-4 pb-28">
       <section className="card p-4"><h2 className="font-semibold text-primary mb-3">Customer and quotation</h2><div className="grid sm:grid-cols-6 gap-3">
         <Field label="Quotation number *" className="sm:col-span-2"><input className="input" value={f.refNumber} onChange={(e) => set({ refNumber: e.target.value })} placeholder="e.g. VA096" /></Field>

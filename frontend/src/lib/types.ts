@@ -12,7 +12,6 @@ export interface Quotation {
   createdAt?: string; updatedAt?: string;
 }
 export const UNITS = ['Nos', 'kgs', 'rft', 'sq ft', 'sq mt', 'sides', 'Ls', 'mm', 'cm', 'inch', 'ft', 'm'];
-export const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised'];
 export const DEFAULT_NOTES = [
   '50% advance', '30% payment', '• Coating materials (before went to coating process)', '• Materials reach to site and start with the work need to release',
   'Final payment made "upon completion," of work', '18%GST extra', 'SAC/HSN Code: 00440410',

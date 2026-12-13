@@ -39,6 +39,18 @@ function createApp() {
     res.json({ ok: true });
   }));
 
+  app.get('/api/finishes', wrap(async (_q, res) => res.json(store.finishes())));
+  app.post('/api/finishes', writeLimit, wrap(async (req, res) => {
+    const name = V.str((req.body ?? {}).name, 80, 'Finish name', { required: true }).trim();
+    const doc = await store.addFinish(name);
+    if (!doc) throw Object.assign(new Error('This finish is already in the list.'), { status: 409 });
+    res.status(201).json(doc);
+  }));
+  app.delete('/api/finishes/:id', writeLimit, wrap(async (req, res) => {
+    if (!(await store.removeFinish(String(req.params.id)))) throw Object.assign(new Error('Finish not found.'), { status: 404 });
+    res.json({ ok: true });
+  }));
+
   app.get('/api/settings', wrap(async (_q, res) => res.json(getSettings())));
   app.put('/api/settings', writeLimit, wrap(async (req, res) => {
     const b = req.body ?? {};

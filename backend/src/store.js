@@ -9,11 +9,15 @@ const defaults = require('./defaults');
 // On Vercel only /tmp is writable (temporary, not shared between instances) - use a real database there.
 const FILE = process.env.DATA_FILE || (process.env.VERCEL ? path.join(require('os').tmpdir(), 'aps-db.json') : path.join(__dirname, '..', 'data', 'db.json'));
 let db = null;
+const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised'];
+const seedFinishes = () => FINISHES.map((name, i) => ({ _id: String(i + 1), name }));
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 let queue = Promise.resolve();
 
 function fresh() {
   return {
     materials: defaults.MATERIALS.map((m, i) => ({ _id: String(i + 1), name: m.name, grade: '', workTitle: '', unit: m.unit, order: i })),
+    finishes: seedFinishes(),
     settings: { company: defaults.company(), defaults: { notes: defaults.notes, specification: defaults.specification, gstPercent: defaults.gstPercent } },
     quotations: [],
   };
@@ -23,7 +27,7 @@ function load() {
   if (fs.existsSync(FILE)) {
     try { db = JSON.parse(fs.readFileSync(FILE, 'utf8')); }
     catch (e) { throw new Error('Could not read ' + FILE + ' (' + e.message + '). Fix or delete that file.'); }
-    db.quotations ||= []; db.materials ||= fresh().materials; db.settings ||= fresh().settings;
+    db.quotations ||= []; db.materials ||= fresh().materials; db.finishes ||= seedFinishes(); db.settings ||= fresh().settings;
   } else { db = fresh(); save(); }
   return db;
 }
@@ -57,6 +61,19 @@ module.exports = {
     const i = d.materials.findIndex((x) => x._id === id);
     if (i < 0) return false;
     d.materials.splice(i, 1); return true;
+  }),
+  finishes: () => clone(load().finishes).sort(byName),
+  addFinish: (name) => mutate((d) => {
+    const key = String(name || '').trim().toLowerCase();
+    if (d.finishes.some((x) => x.name.trim().toLowerCase() === key)) return null;
+    if (d.finishes.length >= 200) throw Object.assign(new Error('Finish list is full (200). Remove some first.'), { status: 400 });
+    const doc = { _id: crypto.randomUUID(), name: String(name).trim() };
+    d.finishes.push(doc); return clone(doc);
+  }),
+  removeFinish: (id) => mutate((d) => {
+    const i = d.finishes.findIndex((x) => x._id === id);
+    if (i < 0) return false;
+    d.finishes.splice(i, 1); return true;
   }),
   getSettings: () => clone(load().settings),
   saveSettings: (s) => mutate((d) => { d.settings = s; return clone(d.settings); }),

@@ -61,3 +61,25 @@ test('materials: add, duplicate, validation, sorted list, remove', async () => {
     assert.equal((await (await j('GET', '/materials')).json()).length, before.length + 1);
   } finally { server.close(); }
 });
+
+test('finishes: seeded, add, duplicate, validation, sorted list, remove', async () => {
+  const server = createApp().listen(0); const base = `http://127.0.0.1:${server.address().port}/api`;
+  const j = (m, p, b) => fetch(base + p, { method: m, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
+  try {
+    const before = await (await j('GET', '/finishes')).json();
+    for (const n of ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised']) assert.ok(before.some((f) => f.name === n), n);
+    const names = (l) => l.map((f) => f.name);
+    assert.deepEqual(names(before), [...names(before)].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })));
+    const r = await j('POST', '/finishes', { name: 'Anodised' });
+    assert.equal(r.status, 201); const f = await r.json(); assert.ok(f._id); assert.equal(f.name, 'Anodised');
+    assert.equal((await j('POST', '/finishes', { name: '  anodised ' })).status, 409);
+    assert.equal((await j('POST', '/finishes', { name: '' })).status, 400);
+    assert.equal((await j('POST', '/finishes', { name: 'x'.repeat(81) })).status, 400);
+    const after = await (await j('GET', '/finishes')).json();
+    assert.equal(after.length, before.length + 1); assert.equal(after[0].name, 'Anodised');
+    assert.deepEqual(names(after), [...names(after)].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })));
+    assert.equal((await j('DELETE', '/finishes/' + f._id)).status, 200);
+    assert.equal((await j('DELETE', '/finishes/' + f._id)).status, 404);
+    assert.equal((await (await j('GET', '/finishes')).json()).length, before.length);
+  } finally { server.close(); }
+});

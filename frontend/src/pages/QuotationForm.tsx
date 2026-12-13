@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Eye, ImagePlus, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
-import { api, Material, Settings } from '../api';
+import { api, Finish, Material, Settings } from '../api';
 import MaterialPicker from '../components/MaterialPicker';
+import ListPicker from '../components/ListPicker';
 import { amountInWords, inr, lineAmount, totals } from '../lib/money';
 import { usePdfUrl } from '../lib/pdfView';
-import { blankItem, FINISHES, Item, Quotation, UNITS } from '../lib/types';
+import { blankItem, Item, Quotation, UNITS } from '../lib/types';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -21,7 +22,7 @@ function areaOther(unit: string, qty: string): { qty: string; unit: string } | n
 }
 type Form = Omit<Quotation, 'company' | 'subtotal' | 'gstAmount' | 'grandTotal'>;
 
-function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial }: { it: Item; n: number; materials: Material[]; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial: (m: Material) => void }) {
+function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial, onAddFinish, onRemoveFinish }: { it: Item; n: number; materials: Material[]; finishes: Finish[]; onAddFinish: (name: string) => void; onRemoveFinish: (f: Finish) => void; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial: (m: Material) => void }) {
   const toast = useToast(); const file = useRef<HTMLInputElement>(null);
   const ls = it.unit.trim().toLowerCase() === 'ls';
   const area = areaOther(it.unit, it.qty);
@@ -42,7 +43,8 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
         <Field label="Thickness"><input className="input" value={it.thickness} onChange={(e) => onChange({ thickness: e.target.value })} placeholder="e.g. 2 mm" /></Field>
         <Field label="Size"><input className="input" value={it.size} onChange={(e) => onChange({ size: e.target.value })} placeholder="e.g. 50 x 50 mm" /></Field>
         <Field label="Unit"><input className="input" list="units" placeholder="Pick or type" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
-        <Field label="Finish"><input className="input" list="finishes" placeholder="Pick or type" value={it.finish} onChange={(e) => onChange({ finish: e.target.value })} /></Field>
+        <ListPicker label="Finish" value={it.finish} items={finishes} placeholder="Pick or type"
+          onType={(v) => onChange({ finish: v })} onPick={(f) => onChange({ finish: f.name })} onAdd={() => onAddFinish(it.finish)} onRemove={onRemoveFinish} />
         </div>
         <Field label="Work title (optional, bold on PDF)" className="sm:col-span-6"><input className="input" value={it.workTitle} onChange={(e) => onChange({ workTitle: e.target.value })} placeholder="e.g. GUTTER" /></Field>
         <Field label="Description (one line per entry)" className="sm:col-span-6"><textarea className="input" rows={3} value={it.description} onChange={(e) => onChange({ description: e.target.value })} placeholder="Extra material lines or details" /></Field>
@@ -65,13 +67,13 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
 
 export default function QuotationForm() {
   const { id } = useParams(); const nav = useNavigate(); const toast = useToast();
-  const [settings, setSettings] = useState<Settings | null>(null); const [materials, setMaterials] = useState<Material[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null); const [materials, setMaterials] = useState<Material[]>([]); const [finishes, setFinishes] = useState<Finish[]>([]);
   const [f, setF] = useState<Form | null>(null); const [busy, setBusy] = useState(false); const [preview, setPreview] = useState(false); const [err, setErr] = useState('');
 
   useEffect(() => {
     (async () => {
       try {
-        const [s, m] = await Promise.all([api.settings(), api.materials()]); setSettings(s); setMaterials(m);
+        const [s, m, fl] = await Promise.all([api.settings(), api.materials(), api.finishes()]); setSettings(s); setMaterials(m); setFinishes(fl);
         if (id) { const { company, subtotal, gstAmount, grandTotal, _id, createdAt, updatedAt, ...rest } = await api.get(id); setF({ ...rest, items: rest.items.map((i) => ({ ...blankItem(), ...i })) }); }
         else setF({ refNumber: '', date: today(), subject: 'QUOTATION FOR FABRICATION WORK', customer: { name: '', address: '', mobile: '' }, projectName: '', projectAddress: '', items: [blankItem()], gstPercent: s.defaults.gstPercent, notes: s.defaults.notes });
       } catch (e: any) { setErr(e.message); }
@@ -95,6 +97,14 @@ export default function QuotationForm() {
     if (!window.confirm(`Remove "${m.name}"${m.grade ? ` (${m.grade})` : ''} from your material list?\nSaved quotations are not affected.`)) return;
     try { await api.removeMaterial(m._id); setMaterials((l) => l.filter((x) => x._id !== m._id)); toast.ok('Removed from materials.'); } catch (e: any) { toast.err(e.message); }
   };
+  const addFinish = async (name: string) => {
+    try { const x = await api.addFinish(name.trim()); setFinishes((l) => [...l, x]); toast.ok(`"${x.name}" added to your finishes.`); }
+    catch (e: any) { toast.err(e.message); }
+  };
+  const removeFinish = async (x: Finish) => {
+    if (!window.confirm(`Remove "${x.name}" from your finish list?\nSaved quotations are not affected.`)) return;
+    try { await api.removeFinish(x._id); setFinishes((l) => l.filter((y) => y._id !== x._id)); toast.ok('Removed from finishes.'); } catch (e: any) { toast.err(e.message); }
+  };
   const save = async () => {
     if (!f.refNumber.trim()) return toast.err('Enter the quotation number.');
     if (!f.customer.name.trim()) return toast.err('Enter the customer name.');
@@ -108,7 +118,6 @@ export default function QuotationForm() {
     <h1 className="text-2xl font-bold text-primary mb-1">{id ? 'Edit Quotation' : 'New Quotation'}</h1>
     <p className="text-sm text-muted mb-4">Customer details, then materials with specifications, quantity and rate. Totals update as you type.</p>
     <datalist id="units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
-    <datalist id="finishes">{FINISHES.map((u) => <option key={u} value={u} />)}</datalist>
     <div className="space-y-4 pb-28">
       <section className="card p-4"><h2 className="font-semibold text-primary mb-3">Customer and quotation</h2><div className="grid sm:grid-cols-6 gap-3">
         <Field label="Quotation number *" className="sm:col-span-2"><input className="input" value={f.refNumber} onChange={(e) => set({ refNumber: e.target.value })} placeholder="e.g. VA096" /></Field>
@@ -119,7 +128,7 @@ export default function QuotationForm() {
         <Field label="Project name" className="sm:col-span-3"><input className="input" value={f.projectName} onChange={(e) => set({ projectName: e.target.value })} /></Field>
         <Field label="Project address" className="sm:col-span-3"><textarea className="input" rows={2} value={f.projectAddress} onChange={(e) => set({ projectAddress: e.target.value })} /></Field>
         <Field label="Subject line on PDF" className="sm:col-span-6"><input className="input" value={f.subject} onChange={(e) => set({ subject: e.target.value })} /></Field></div></section>
-      {f.items.map((it, i) => <ItemCard key={i} it={it} n={i + 1} materials={materials} onAddMaterial={addMaterial} onRemoveMaterial={removeMaterial} defaultSpec={settings.defaults.specification} canRemove={f.items.length > 1} onChange={(p) => setItem(i, p)} onRemove={() => set({ items: f.items.filter((_, j) => j !== i) })} />)}
+      {f.items.map((it, i) => <ItemCard key={i} it={it} n={i + 1} materials={materials} onAddMaterial={addMaterial} onRemoveMaterial={removeMaterial} finishes={finishes} onAddFinish={addFinish} onRemoveFinish={removeFinish} defaultSpec={settings.defaults.specification} canRemove={f.items.length > 1} onChange={(p) => setItem(i, p)} onRemove={() => set({ items: f.items.filter((_, j) => j !== i) })} />)}
       <button className="btn btn-ghost" onClick={() => set({ items: [...f.items, blankItem()] })}><Plus size={16} />Add another material</button>
       <section className="card p-4 grid lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2"><Field label="Notes / terms (one per line; start with • for a sub-point)"><textarea className="input font-mono text-xs" rows={9} value={f.notes} onChange={(e) => set({ notes: e.target.value })} /></Field></div>

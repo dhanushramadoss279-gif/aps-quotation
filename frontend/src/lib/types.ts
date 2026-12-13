@@ -18,4 +18,4 @@ export const DEFAULT_NOTES = [
   'Civil, Water, Electrical Supply, Scaffolding this all should provide from the customer if its needed',
 ].join('\n');
 export const DEFAULT_SPEC = 'As per our discussion, we use the above materials to do this work.';
-export const blankItem = (): Item => ({ workTitle: '', materialName: '', grade: '', thickness: '', size: '', finish: '', description: '', materialsHeading: true, specHeading: true, listStyle: 'number', specification: '', images: [], qty: '', unit: 'Nos', rate: '', amount: '0.00' });
+export const blankItem = (): Item => ({ workTitle: '', materialName: '', grade: '', thickness: '', size: '', finish: '', description: '', materialsHeading: true, specHeading: true, listStyle: 'number', specification: '', images: [], qty: '', unit: '', rate: '', amount: '0.00' });

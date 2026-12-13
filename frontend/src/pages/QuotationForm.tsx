@@ -4,6 +4,7 @@ import { Eye, ImagePlus, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
 import { api, Finish, Material, Settings } from '../api';
 import MaterialPicker from '../components/MaterialPicker';
 import ListPicker from '../components/ListPicker';
+import DimInput from '../components/DimInput';
 import { amountInWords, inr, lineAmount, totals } from '../lib/money';
 import { usePdfUrl } from '../lib/pdfView';
 import { blankItem, Item, Quotation, UNITS } from '../lib/types';
@@ -40,9 +41,9 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
           onAdd={() => onAddMaterial(it)} onRemove={onRemoveMaterial} /></div>
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
         <div className="sm:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Field label="Thickness"><input className="input" value={it.thickness} onChange={(e) => onChange({ thickness: e.target.value })} placeholder="e.g. 2 mm" /></Field>
-        <Field label="Size"><input className="input" value={it.size} onChange={(e) => onChange({ size: e.target.value })} placeholder="e.g. 50 x 50 mm" /></Field>
-        <Field label="Unit"><input className="input" list="units" placeholder="Pick or type" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
+        <DimInput label="Thickness" value={it.thickness} defaultUnit="mm" placeholder="e.g. 2" onChange={(v) => onChange({ thickness: v })} />
+        <DimInput label="Size" value={it.size} defaultUnit="" placeholder="e.g. 50 x 50" onChange={(v) => onChange({ size: v })} />
+        <Field label="Unit"><input className="input" list="units" placeholder="Search unit" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
         <ListPicker label="Finish" value={it.finish} items={finishes} placeholder="Pick or type"
           onType={(v) => onChange({ finish: v })} onPick={(f) => onChange({ finish: f.name })} onAdd={() => onAddFinish(it.finish)} onRemove={onRemoveFinish} />
         </div>

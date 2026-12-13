@@ -21,7 +21,8 @@ type Block = { h: number; draw: (doc: jsPDF, x: number, y: number) => void };
 
 const ddmmyyyy = (iso: string) => { const [y, m, d] = (iso || '').slice(0, 10).split('-'); return y && m && d ? `${d}/${m}/${y}` : iso; };
 const lines = (doc: jsPDF, text: string, w: number) => (text ? doc.splitTextToSize(text, w) as string[] : []);
-const formatQty = (it: Item) => (it.unit.trim().toLowerCase() === 'ls' ? 'Ls' : [it.qty, it.unit].filter((x) => x.trim()).join(' '));
+// Qty column shows the number only ("475"); a lump-sum item shows "Ls".
+const formatQty = (it: Item) => (it.unit.trim().toLowerCase() === 'ls' ? 'Ls' : it.qty.trim());
 
 function underlined(doc: jsPDF, text: string, x: number, y: number) {
   doc.text(text, x, y); const w = doc.getTextWidth(text); doc.setLineWidth(0.6); doc.line(x, y + 1.6, x + w, y + 1.6);

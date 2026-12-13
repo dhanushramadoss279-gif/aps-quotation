@@ -11,7 +11,7 @@ export interface Quotation {
   company: Company; subtotal: string; gstAmount: string; grandTotal: string;
   createdAt?: string; updatedAt?: string;
 }
-export const UNITS = ['Nos', 'kgs', 'rft', 'sq ft', 'sq mt', 'sides', 'Ls'];
+export const UNITS = ['Nos', 'kgs', 'rft', 'sq ft', 'sq mt', 'sides', 'Ls', 'mm', 'cm', 'inch', 'ft', 'm'];
 export const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised'];
 export const DEFAULT_NOTES = [
   '50% advance', '30% payment', '• Coating materials (before went to coating process)', '• Materials reach to site and start with the work need to release',

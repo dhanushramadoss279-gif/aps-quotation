@@ -38,9 +38,12 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
           onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle, unit: m.unit || it.unit })}
           onAdd={() => onAddMaterial(it)} onRemove={onRemoveMaterial} /></div>
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
-        <Field label="Thickness" className="sm:col-span-2"><input className="input" value={it.thickness} onChange={(e) => onChange({ thickness: e.target.value })} placeholder="e.g. 2 mm" /></Field>
-        <Field label="Size" className="sm:col-span-2"><input className="input" value={it.size} onChange={(e) => onChange({ size: e.target.value })} placeholder="e.g. 50 x 50 mm" /></Field>
-        <Field label="Finish" className="sm:col-span-2"><input className="input" list="finishes" placeholder="Pick or type" value={it.finish} onChange={(e) => onChange({ finish: e.target.value })} /></Field>
+        <div className="sm:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Field label="Thickness"><input className="input" value={it.thickness} onChange={(e) => onChange({ thickness: e.target.value })} placeholder="e.g. 2 mm" /></Field>
+        <Field label="Size"><input className="input" value={it.size} onChange={(e) => onChange({ size: e.target.value })} placeholder="e.g. 50 x 50 mm" /></Field>
+        <Field label="Unit"><input className="input" list="units" placeholder="Pick or type" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
+        <Field label="Finish"><input className="input" list="finishes" placeholder="Pick or type" value={it.finish} onChange={(e) => onChange({ finish: e.target.value })} /></Field>
+        </div>
         <Field label="Work title (optional, bold on PDF)" className="sm:col-span-6"><input className="input" value={it.workTitle} onChange={(e) => onChange({ workTitle: e.target.value })} placeholder="e.g. GUTTER" /></Field>
         <Field label="Description (one line per entry)" className="sm:col-span-6"><textarea className="input" rows={3} value={it.description} onChange={(e) => onChange({ description: e.target.value })} placeholder="Extra material lines or details" /></Field>
         <div className="sm:col-span-6 flex flex-wrap gap-x-6 gap-y-2 items-center text-sm">
@@ -52,10 +55,9 @@ function ItemCard({ it, n, materials, defaultSpec, onChange, onRemove, canRemove
         <div className="sm:col-span-6"><span className="label">Pictures / sketches (up to 3)</span><div className="flex flex-wrap gap-2 items-center">
           {it.images.map((src, i) => <div key={i} className="relative"><img src={src} alt="" className="h-16 rounded border border-line" /><button className="absolute -top-2 -right-2 bg-white border border-line rounded-full p-0.5" aria-label="Remove picture" onClick={() => onChange({ images: it.images.filter((_, j) => j !== i) })}><X size={12} /></button></div>)}
           {it.images.length < 3 && <><input ref={file} type="file" accept="image/png,image/jpeg" multiple hidden onChange={addImages} /><button className="btn btn-ghost btn-sm" onClick={() => file.current?.click()}><ImagePlus size={14} />Add picture</button></>}</div></div>
-        <Field label="Unit" className="sm:col-span-2"><input className="input" list="units" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
-        <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-1"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} />
+        <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-2"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} />
           {area && <button type="button" className="text-xs text-secondary underline mt-1 text-left" title={`Change to ${area.unit}`} onClick={() => onChange({ qty: area.qty, unit: area.unit })}>= {area.qty} {area.unit}</button>}</Field>
-        <Field label={ls ? 'Lump sum amount' : 'Rate'} className="sm:col-span-1"><NumInput value={it.rate} onChange={(v) => onChange({ rate: v })} /></Field>
+        <Field label={ls ? 'Lump sum amount' : 'Rate'} className="sm:col-span-2"><NumInput value={it.rate} onChange={(v) => onChange({ rate: v })} /></Field>
         <div className="sm:col-span-2 sm:text-right"><span className="label">Amount</span><div className="py-2 text-lg font-bold tabular-nums">₹ {inr(lineAmount(it.qty, it.rate, it.unit))}</div></div>
       </div>
     </section>);

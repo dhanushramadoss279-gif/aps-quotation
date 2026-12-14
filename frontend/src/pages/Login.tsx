@@ -23,6 +23,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
           <input type="password" className="input" autoFocus autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
         {err && <p role="alert" className="text-sm text-red-700">{err}</p>}
         <button type="submit" className="btn btn-primary w-full justify-center" disabled={busy}>{busy && <Loader2 className="animate-spin" size={16} />}Log in</button>
+        <p className="text-center text-xs"><a href="/privacy" className="text-muted underline">Privacy policy</a></p>
       </form>
     </div>);
 }

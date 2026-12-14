@@ -78,3 +78,15 @@ test('login refuses everything when APP_PASSWORD is not set', async () => {
     });
   } finally { process.env.APP_PASSWORD = saved; }
 });
+
+test('public /privacy page: served by the SPA fallback without login (needs a frontend build)', async (t) => {
+  const dist = require('path').join(__dirname, '..', '..', 'frontend', 'dist', 'index.html');
+  if (!require('fs').existsSync(dist)) return t.skip('frontend/dist not built');
+  await withServer(async (base) => {
+    for (const p of ['/privacy', '/privacy/']) {
+      const r = await fetch(base + p); assert.equal(r.status, 200, p);
+      assert.match(r.headers.get('content-type'), /text\/html/); assert.match(await r.text(), /<div id="root">/);
+    }
+    assert.equal((await fetch(base + '/api/privacy')).status, 401); // the API itself stays behind the login
+  });
+});

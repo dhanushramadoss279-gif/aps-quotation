@@ -36,11 +36,13 @@ const num = (v, label) => { const t = String(v ?? '').trim(); if (t !== '' && !/
 /** A new picture as stored in MongoDB until it is uploaded to Drive: { id, mime, dataUrl }. */
 const newPicture = (v, label) => ({ id: crypto.randomUUID(), mime: picture(v, label).mime, dataUrl: v });
 
+const DEFAULT_GST_NO = require('./defaults').company().gstNo;
 function company(c = {}) {
   return {
     name: str(c.name, 120, 'Company name', { required: true }), tagline: str(c.tagline, 160, 'Tagline'), established: str(c.established, 10, 'Established'),
     address: str(c.address, 400, 'Address'), phone: str(c.phone, 80, 'Phone'), email: str(c.email, 120, 'Email'), contactLine: str(c.contactLine, 300, 'Contact line'),
     logo: img(c.logo, 'Logo'), signature: img(c.signature, 'Signature'), showSignature: c.showSignature !== false,
+    gstNo: str(c.gstNo ?? DEFAULT_GST_NO, 30, 'GST number').trim(),
     bankName: str(c.bankName, 120, 'Bank name'), accountNo: str(c.accountNo, 40, 'Account number'), ifsc: str(c.ifsc, 20, 'IFSC'), branch: str(c.branch, 120, 'Branch'),
   };
 }

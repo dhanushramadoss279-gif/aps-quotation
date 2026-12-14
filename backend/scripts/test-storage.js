@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Live check of the Google Drive storage (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN in backend/.env):
-// uploads a small test file, reads it back, replaces it, reads again, deletes it and prints PASS or FAIL per step.
+// Live check of the Google Drive storage (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, GOOGLE_ACCOUNT_EMAIL
+// in backend/.env): checks the token belongs to GOOGLE_ACCOUNT_EMAIL, then uploads a small test file, reads it back, replaces it, reads again, deletes it and prints PASS or FAIL per step.
 //   cd backend ; node scripts/test-storage.js
 const path = require('path');
 const crypto = require('crypto');
@@ -24,6 +24,13 @@ const same = (a, b, what) => { if (!a.equals(b)) throw new Error(`${what}: conte
     console.log(`FAIL  configuration  - missing in backend/.env: ${storage.missing().join(', ')}`);
     process.exit(1);
   }
+  const acc = await step('A. Google account check', async () => {
+    const r = await storage.accountStatus();
+    console.log(r.ok ? `      account matches GOOGLE_ACCOUNT_EMAIL (${r.actual})` : `      account does NOT match: token belongs to ${r.actual}, GOOGLE_ACCOUNT_EMAIL is ${r.expected}`);
+    if (!r.ok) throw new Error('wrong Google account; Drive calls are refused. Run scripts/get-drive-token.js again with the right account.');
+    return true;
+  });
+  if (!acc) { console.log('\nFAIL: Google account check failed; no other step was run.'); process.exit(1); }
   const folder = await step('0. find or create the Drive folder', () => storage.folderId());
   if (folder && !process.env.GOOGLE_DRIVE_FOLDER_ID) console.log(`      folder "${storage.FOLDER_NAME}" id: ${folder}  (optional: set GOOGLE_DRIVE_FOLDER_ID to this)`);
   let id;

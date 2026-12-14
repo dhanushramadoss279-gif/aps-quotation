@@ -1,10 +1,11 @@
 import { NavLink, Outlet } from 'react-router-dom';
-import { FilePlus2, LayoutDashboard, List, LogOut, Settings } from 'lucide-react';
+import { FilePlus2, LayoutDashboard, List, LogOut, Settings, UserRound } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, session } from '../api';
+import { useAuth } from '../lib/auth';
 
 export default function Layout() {
-  const [logo, setLogo] = useState('');
+  const [logo, setLogo] = useState(''); const me = useAuth();
   useEffect(() => { api.settings().then((s) => setLogo(s.company.logo)).catch(() => {}); }, []);
   const link = ({ isActive }: { isActive: boolean }) => `flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap ${isActive ? 'bg-white/15 text-white' : 'text-white/75 hover:bg-white/10'}`;
   return (
@@ -18,6 +19,7 @@ export default function Layout() {
             <NavLink to="/new" className={link}><FilePlus2 size={16} />New Quotation</NavLink>
             <NavLink to="/quotations" className={link}><List size={16} />All Quotations</NavLink>
             <NavLink to="/settings" className={link}><Settings size={16} />Settings</NavLink>
+            <span className="flex items-center gap-1.5 px-2 py-1 text-sm whitespace-nowrap text-white/90" title={me.isAdmin ? 'Admin: can also delete' : 'User: can do everything except delete'}><UserRound size={16} />{me.username}<span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${me.isAdmin ? 'bg-gold text-primary' : 'bg-white/20 text-white'}`}>{me.role}</span></span>
             <button type="button" onClick={session.logout} className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap text-white/75 hover:bg-white/10"><LogOut size={16} />Logout</button>
           </nav>
         </div>

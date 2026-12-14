@@ -11,13 +11,16 @@ import QuotationView from './pages/QuotationView';
 import SettingsPage from './pages/Settings';
 import Login from './pages/Login';
 import Privacy from './pages/Privacy';
-import { AUTH_EVENT, session } from './api';
+import { api, AUTH_EVENT, session, Who } from './api';
+import { AuthContext } from './lib/auth';
 
 /** Shows the login page until there is a token; any 401 from the API (or Logout) comes back here. */
 function AuthGate({ children }: { children: ReactNode }) {
-  const [in_, setIn] = useState(() => !!session.token());
-  useEffect(() => { const out = () => setIn(false); window.addEventListener(AUTH_EVENT, out); return () => window.removeEventListener(AUTH_EVENT, out); }, []);
-  return in_ ? <>{children}</> : <Login onLogin={() => setIn(true)} />;
+  const [who, setWho] = useState<Who | null>(() => (session.token() ? session.who() ?? { username: '', role: 'user' } : null));
+  useEffect(() => { const out = () => setWho(null); window.addEventListener(AUTH_EVENT, out); return () => window.removeEventListener(AUTH_EVENT, out); }, []);
+  // Ask the server who the token belongs to (after a reload, or if the stored role was changed by hand).
+  useEffect(() => { if (who && session.token()) api.me().then((w) => { session.saveWho(w); setWho((cur) => (cur && cur.username === w.username && cur.role === w.role ? cur : w)); }).catch(() => {}); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [!!who]);
+  return who ? <AuthContext.Provider value={who}>{children}</AuthContext.Provider> : <Login onLogin={setWho} />;
 }
 
 // /privacy is public: it sits outside the login gate and outside Layout (which calls the API).

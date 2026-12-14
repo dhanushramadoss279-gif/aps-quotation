@@ -1,7 +1,8 @@
 'use strict';
 // Tests that need no database: validation, money maths, login gate, security headers, error handling.
 // The empty MONGODB_URI stops dotenv from loading a real connection string from backend/.env into this test.
-Object.assign(process.env, { APP_PASSWORD: 'test-password-123', MONGODB_URI: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', GOOGLE_REFRESH_TOKEN: '', GOOGLE_DRIVE_FOLDER_ID: '' });
+const ACCOUNTS = { ADMIN_USERNAME: 'boss', ADMIN_PASSWORD: 'admin-pass-123', USER_USERNAME: 'staff', USER_PASSWORD: 'user-pass-456' };
+Object.assign(process.env, { ...ACCOUNTS, APP_PASSWORD: '', MONGODB_URI: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', GOOGLE_REFRESH_TOKEN: '', GOOGLE_ACCOUNT_EMAIL: '', GOOGLE_DRIVE_FOLDER_ID: '' });
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/server');
@@ -31,7 +32,7 @@ async function withServer(fn) {
   const server = createApp().listen(0); const base = `http://127.0.0.1:${server.address().port}`;
   try { await fn(base); } finally { server.close(); }
 }
-const login = async (base, password = 'test-password-123') => fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) });
+const login = async (base, username = 'boss', password = 'admin-pass-123') => fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password }) });
 
 test('HTTP: headers, 404s and validation errors without touching the database', async () => withServer(async (base) => {
   const h = await fetch(base + '/api/health'); assert.equal(h.status, 200);
@@ -48,35 +49,83 @@ test('HTTP: headers, 404s and validation errors without touching the database', 
   assert.match((await d.json()).message, /MONGODB_URI is not set/);
 }));
 
-test('login gate: password -> signed token, 401 without it, rate limit', async () => withServer(async (base) => {
+test('login: two accounts, role in the signed token, /api/me, 401 without or with a bad token, rate limit', async () => withServer(async (base) => {
   assert.equal((await fetch(base + '/api/health')).status, 200);
-  for (const p of ['/api/quotations', '/api/materials', '/api/finishes', '/api/settings']) assert.equal((await fetch(base + p)).status, 401, p);
+  for (const p of ['/api/quotations', '/api/materials', '/api/finishes', '/api/settings', '/api/me']) assert.equal((await fetch(base + p)).status, 401, p);
   assert.equal((await fetch(base + '/api/quotations', { method: 'POST' })).status, 401);
-  const ok = await login(base); assert.equal(ok.status, 200);
-  const { token, expiresIn } = await ok.json();
-  assert.match(token, /^\d+\.[\w-]+$/); assert.equal(expiresIn, 43200); assert.equal(ok.headers.get('set-cookie'), null);
-  const get = (t) => fetch(base + '/api/quotations/not-an-id', { headers: { authorization: 'Bearer ' + t } });
-  assert.equal((await get(token)).status, 404); // passed the gate
-  // tampered, forged or expired tokens are refused
-  const [exp, sig] = token.split('.');
-  assert.equal((await get(`${Number(exp) + 999}.${sig}`)).status, 401);
-  assert.equal((await get(`${exp}.AAAA`)).status, 401);
-  assert.equal((await get('1.' + sig)).status, 401);
-  assert.equal((await fetch(base + '/api/quotations/x', { headers: { authorization: token } })).status, 401); // must be "Bearer <token>"
-  assert.equal((await login(base, '')).status, 401);
-  // 10 attempts per 15 minutes per IP (the 2 logins above count): 8 more are answered, then 429
-  for (let i = 0; i < 8; i++) assert.equal((await login(base, 'wrong' + i)).status, 401);
+  // admin (username case and outer spaces ignored)
+  const a = await login(base, ' BOSS ', 'admin-pass-123'); assert.equal(a.status, 200);
+  const admin = await a.json(); assert.equal(admin.role, 'admin'); assert.equal(admin.username, 'boss'); assert.equal(admin.expiresIn, 43200); assert.equal(a.headers.get('set-cookie'), null);
+  assert.match(admin.token, /^\d+\.admin\.[\w-]+\.[\w-]+$/);
+  // normal user
+  const user = await (await login(base, 'staff', 'user-pass-456')).json(); assert.equal(user.role, 'user'); assert.equal(user.username, 'staff');
+  const me = (t) => fetch(base + '/api/me', { headers: { authorization: 'Bearer ' + t } });
+  assert.deepEqual(await (await me(admin.token)).json(), { username: 'boss', role: 'admin' });
+  assert.deepEqual(await (await me(user.token)).json(), { username: 'staff', role: 'user' });
+  // tampered tokens: role changed to admin, username swapped, expiry moved, signature changed -> 401
+  const [exp, role, uname, sig] = user.token.split('.');
+  assert.equal(role, 'user');
+  assert.equal((await me(`${exp}.admin.${uname}.${sig}`)).status, 401); // the role is signed
+  assert.equal((await me(`${exp}.admin.${admin.token.split('.')[2]}.${sig}`)).status, 401);
+  assert.equal((await me(`${Number(exp) + 999}.${role}.${uname}.${sig}`)).status, 401);
+  assert.equal((await me(`${exp}.${role}.${uname}.AAAA`)).status, 401);
+  assert.equal((await me(`${exp}.${role}.${uname}`)).status, 401);
+  assert.equal((await me(`1.${role}.${uname}.${sig}`)).status, 401); // expired
+  assert.equal((await fetch(base + '/api/me', { headers: { authorization: user.token } })).status, 401); // must be "Bearer <token>"
+  // wrong password / wrong username / the other account's password / empty -> 401 with one generic message
+  for (const [u, p] of [['boss', 'wrong'], ['staff', 'admin-pass-123'], ['boss', 'user-pass-456'], ['nobody', 'admin-pass-123'], ['', '']]) {
+    const r = await login(base, u, p); assert.equal(r.status, 401, u + '/' + p); assert.equal((await r.json()).message, 'Wrong username or password.');
+  }
+  // 10 attempts per 15 minutes per IP (the 7 logins above count): 3 more are answered, then 429
+  for (let i = 0; i < 3; i++) assert.equal((await login(base, 'boss', 'wrong' + i)).status, 401);
   assert.equal((await login(base)).status, 429);
 }));
 
-test('login refuses everything when APP_PASSWORD is not set', async () => {
-  const saved = process.env.APP_PASSWORD; process.env.APP_PASSWORD = '';
+test('only the admin can delete: a normal user gets 403 on every delete route (before any database work)', async () => withServer(async (base) => {
+  const tok = async (u, p) => (await (await login(base, u, p)).json()).token;
+  const admin = await tok('boss', 'admin-pass-123'); const user = await tok('staff', 'user-pass-456');
+  const id = '11111111-2222-3333-4444-555555555555';
+  const routes = [`/api/quotations/${id}`, '/api/materials/1', '/api/finishes/1', '/api/anything-new/1'];
+  for (const p of routes) {
+    const r = await fetch(base + p, { method: 'DELETE', headers: { authorization: 'Bearer ' + user } });
+    assert.equal(r.status, 403, p); assert.match((await r.json()).message, /Only the admin can delete/);
+    assert.equal((await fetch(base + p, { method: 'DELETE' })).status, 401, p); // no token
+  }
+  // the admin passes the role check (here the missing test database answers 503 instead of deleting anything)
+  for (const p of routes.slice(0, 3)) assert.equal((await fetch(base + p, { method: 'DELETE', headers: { authorization: 'Bearer ' + admin } })).status, 503, p);
+  // a normal user may still read and write (validation answers, not 403)
+  assert.equal((await fetch(base + '/api/quotations', { method: 'POST', headers: { authorization: 'Bearer ' + user, 'content-type': 'application/json' }, body: '{}' })).status, 400);
+}));
+
+test('login refuses everything when an account variable is missing, or both usernames are the same', async () => {
+  const saved = { ...ACCOUNTS };
+  const tryAll = async (expectMsg) => withServer(async (base) => {
+    const r = await login(base); assert.equal(r.status, 503); assert.match((await r.json()).message, expectMsg);
+    assert.equal((await fetch(base + '/api/quotations', { headers: { authorization: 'Bearer 9999999999.admin.Ym9zcw.x' } })).status, 503);
+    assert.equal((await fetch(base + '/api/me', { headers: { authorization: 'Bearer x' } })).status, 503);
+  });
   try {
-    await withServer(async (base) => {
-      assert.equal((await login(base, '')).status, 503);
-      assert.equal((await fetch(base + '/api/quotations', { headers: { authorization: 'Bearer 9999999999.x' } })).status, 503);
-    });
-  } finally { process.env.APP_PASSWORD = saved; }
+    for (const k of Object.keys(ACCOUNTS)) {
+      Object.assign(process.env, saved); process.env[k] = '';
+      await tryAll(new RegExp(`not configured.*${k}`));
+      process.env[k] = '   '; await tryAll(new RegExp(k)); // spaces only count as missing
+    }
+    Object.assign(process.env, saved); process.env.USER_USERNAME = ' Boss ';
+    await tryAll(/must be different/);
+  } finally { Object.assign(process.env, saved); }
+});
+
+test('auth unit: constant-time check returns the right role; tokens carry no password', () => {
+  const auth = require('../src/auth');
+  assert.deepEqual(auth.checkLogin('boss', 'admin-pass-123'), { username: 'boss', role: 'admin' });
+  assert.deepEqual(auth.checkLogin('STAFF', 'user-pass-456'), { username: 'staff', role: 'user' });
+  assert.equal(auth.checkLogin('boss', 'admin-pass-123 '), null); // passwords are exact
+  assert.equal(auth.checkLogin(undefined, undefined), null);
+  const t = auth.issueToken({ username: 'staff', role: 'user' });
+  assert.doesNotMatch(t + Buffer.from(t.split('.')[2], 'base64url').toString(), /pass/);
+  assert.deepEqual(auth.readToken(t), { username: 'staff', role: 'user' });
+  assert.equal(auth.readToken(auth.issueToken({ username: 'staff', role: 'admin' })), null); // a role must belong to its username
+  process.env.USER_PASSWORD = 'changed'; try { assert.equal(auth.readToken(t), null); } finally { process.env.USER_PASSWORD = ACCOUNTS.USER_PASSWORD; } // changing a value signs everyone out
 });
 
 // ---------- revisions, pictures, PDF upload checks, Drive error hygiene (no database, no Drive)

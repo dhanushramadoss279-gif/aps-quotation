@@ -6,6 +6,7 @@ import { pdfFileName, saveBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfVi
 import type { Quotation } from '../lib/types';
 import { Loading, Modal, Spinner, useToast } from '../lib/ui';
 import { DriveBadge } from '../components/QuotationTable';
+import { useAuth } from '../lib/auth';
 
 /** The PDF stored in Google Drive as a blob URL; null while loading, error text if it cannot be fetched. */
 function useDrivePdf(id: string, enabled: boolean) {
@@ -21,7 +22,7 @@ function useDrivePdf(id: string, enabled: boolean) {
 }
 
 export default function QuotationView() {
-  const { id } = useParams(); const nav = useNavigate(); const toast = useToast();
+  const { id } = useParams(); const nav = useNavigate(); const toast = useToast(); const { isAdmin } = useAuth();
   const [meta, setMeta] = useState<StoredQuotation | null>(null); const [full, setFull] = useState<Quotation | null>(null);
   const [err, setErr] = useState(''); const [del, setDel] = useState(false); const [busy, setBusy] = useState(false); const [uploading, setUploading] = useState(false);
   const load = useCallback(() => { setFull(null); api.get(id!).then(setMeta).catch((e) => setErr(e.message)); }, [id]);
@@ -49,7 +50,7 @@ export default function QuotationView() {
         <p className="text-sm text-muted">{meta.customer.name}{meta.projectName ? ` | ${meta.projectName}` : ''}</p>
         {meta.revisionOf && <p className="text-xs text-secondary flex items-center gap-1 mt-0.5"><GitBranch size={13} />Revision of {meta.baseNo}</p>}</div>
       <div className="flex flex-wrap gap-2"><button className="btn btn-accent" disabled={!pdf.url} onClick={download}><Download size={16} />Download PDF</button>
-        <Link to={`/edit/${id}`} className="btn btn-ghost"><Pencil size={16} />Edit</Link><button className="btn btn-danger" onClick={() => setDel(true)}><Trash2 size={16} />Delete</button></div></div>
+        <Link to={`/edit/${id}`} className="btn btn-ghost"><Pencil size={16} />Edit</Link>{isAdmin && <button className="btn btn-danger" onClick={() => setDel(true)}><Trash2 size={16} />Delete</button>}</div></div>
     {!inDrive && <div className="card p-3 mb-4 border-amber-300 bg-amber-50 text-amber-900 text-sm flex flex-col sm:flex-row sm:items-center gap-3">
       <CloudOff size={18} className="shrink-0" /><span className="flex-1">PDF not in Google Drive yet.{meta.pdfMessage ? ` ${meta.pdfMessage}` : ''} The preview below is built from the saved data.</span>
       <button className="btn btn-primary btn-sm" disabled={!full || uploading} onClick={upload}>{uploading ? <Spinner /> : <CloudUpload size={14} />}Upload to Drive</button></div>}
@@ -57,6 +58,6 @@ export default function QuotationView() {
     {pdf.error ? <div className="card p-4 text-red-800 text-sm">{pdf.error}</div> : !pdf.url ? <Loading /> : (<>
       <iframe title="Quotation PDF" src={pdf.url} className="hidden md:block w-full h-[82vh] rounded-xl border border-line bg-white" />
       <div className="md:hidden card p-6 text-center"><FileText className="mx-auto text-secondary" size={36} /><p className="text-sm text-muted my-3">Open the PDF in your phone's viewer for a full-page view.</p><a className="btn btn-primary" href={pdf.url} target="_blank" rel="noreferrer"><ExternalLink size={16} />Open PDF</a></div></>)}
-    {del && <Modal title="Delete quotation?" onClose={() => setDel(false)} footer={<><button className="btn btn-ghost" onClick={() => setDel(false)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={remove}>{busy && <Spinner />}Delete</button></>}><p className="text-sm">Delete <b>{meta.refNumber}</b> permanently? Its PDF, JSON copy and pictures in Google Drive are moved to the Drive trash.</p></Modal>}
+    {isAdmin && del && <Modal title="Delete quotation?" onClose={() => setDel(false)} footer={<><button className="btn btn-ghost" onClick={() => setDel(false)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={remove}>{busy && <Spinner />}Delete</button></>}><p className="text-sm">Delete <b>{meta.refNumber}</b> permanently? Its PDF, JSON copy and pictures in Google Drive are moved to the Drive trash.</p></Modal>}
   </>);
 }

@@ -9,7 +9,7 @@ export interface ListEntry { _id: string; name: string }
  *  Any typed text is allowed as the value, even if it is not in the list. */
 export default function ListPicker<T extends ListEntry>({ label, value, items, placeholder, onType, onPick, onAdd, onRemove }: {
   label: string; value: string; items: T[]; placeholder?: string;
-  onType: (v: string) => void; onPick: (x: T) => void; onAdd: () => void; onRemove: (x: T) => void;
+  onType: (v: string) => void; onPick: (x: T) => void; onAdd: () => void; onRemove?: (x: T) => void;
 }) {
   const [open, setOpen] = useState(false); const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -37,7 +37,7 @@ export default function ListPicker<T extends ListEntry>({ label, value, items, p
           {list.map((x) => (
             <div key={x._id} className="flex items-center gap-2 px-3 py-1.5 hover:bg-surface" role="option" aria-selected={norm(x.name) === q}>
               <button type="button" className="flex-1 text-left min-w-0 font-medium truncate" onClick={() => { onPick(x); setOpen(false); }}>{x.name}</button>
-              <button type="button" className="btn btn-danger btn-sm !px-2" aria-label={`Remove ${x.name} from list`} title="Remove from list" onClick={() => onRemove(x)}><Minus size={13} /></button>
+              {onRemove && <button type="button" className="btn btn-danger btn-sm !px-2" aria-label={`Remove ${x.name} from list`} title="Remove from list" onClick={() => onRemove(x)}><Minus size={13} /></button>}
             </div>))}
         </div>)}
     </div>);

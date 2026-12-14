@@ -2,8 +2,11 @@
 // Google Drive storage for quotation PDFs, JSON copies and pictures. OAuth2 with the owner's own Google account and
 // the narrow scope drive.file (the app sees only files it created itself).
 // Settings come only from environment variables and are never logged or sent to the browser:
-//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, optional GOOGLE_DRIVE_FOLDER_ID
+//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, GOOGLE_ACCOUNT_EMAIL, optional GOOGLE_DRIVE_FOLDER_ID
 // Without GOOGLE_DRIVE_FOLDER_ID a folder "APS Quotations" is found (or created once) and used.
+// Account lock: before the first Drive call of a process, the account behind GOOGLE_REFRESH_TOKEN is asked for
+// (about.get, works with drive.file) and must equal GOOGLE_ACCOUNT_EMAIL (case and spaces ignored). Otherwise every
+// Drive call is refused and nothing is uploaded, read or deleted. A match is cached; a failed network check is retried.
 // Only the Drive part of googleapis is loaded: the full package is ~240 MB and slow to start.
 const { Readable } = require('stream');
 const { drive: makeDrive, auth } = require('googleapis/build/src/apis/drive');
@@ -11,12 +14,21 @@ const { drive: makeDrive, auth } = require('googleapis/build/src/apis/drive');
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'APS Quotations';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const REQUIRED = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'];
+const REQUIRED = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN', 'GOOGLE_ACCOUNT_EMAIL'];
 const env = (k) => String(process.env[k] || '').trim();
 const missing = () => REQUIRED.filter((k) => !env(k));
 const configured = () => missing().length === 0;
+/** Email compared without case and without any spaces. */
+const normEmail = (e) => String(e || '').replace(/\s+/g, '').toLowerCase();
+/** Shown instead of a full address: first 2 letters and the domain, e.g. "ab***@gmail.com". */
+const maskEmail = (e) => { const n = normEmail(e); const at = n.lastIndexOf('@'); return !n ? '(none)' : at < 0 ? n.slice(0, 2) + '***' : n.slice(0, Math.min(2, at)) + '***' + n.slice(at); };
+/** Asks Drive which account a client is signed in as (works with the drive.file scope). */
+async function accountEmailOf(d) { return String((await d.about.get({ fields: 'user(emailAddress)' })).data?.user?.emailAddress || ''); }
 
-let client = null; let clientKey = ''; let folderPromise = null;
+let client = null; let clientKey = ''; let folderPromise = null; let accountPromise = null;
+// The Drive client is built here; tests replace it with an in-memory fake (setClientFactory) below the account check.
+let clientFactory = (oauth) => makeDrive({ version: 'v3', auth: oauth, timeout: 30_000 });
+function setClientFactory(f) { clientFactory = f || ((oauth) => makeDrive({ version: 'v3', auth: oauth, timeout: 30_000 })); client = null; clientKey = ''; folderPromise = null; accountPromise = null; }
 function drive() {
   const m = missing();
   if (m.length) throw Object.assign(new Error(`Google Drive is not configured (missing ${m.join(', ')}).`), { status: 503, expose: true, notConfigured: true });
@@ -24,7 +36,7 @@ function drive() {
   if (!client || key !== clientKey) {
     const oauth = new auth.OAuth2(env('GOOGLE_CLIENT_ID'), env('GOOGLE_CLIENT_SECRET'));
     oauth.setCredentials({ refresh_token: env('GOOGLE_REFRESH_TOKEN') });
-    client = makeDrive({ version: 'v3', auth: oauth, timeout: 30_000 }); clientKey = key; folderPromise = null;
+    client = clientFactory(oauth); clientKey = key; folderPromise = null; accountPromise = null;
   }
   return client;
 }
@@ -43,7 +55,31 @@ function clean(e) {
   text = text.replace(/ya29\.[\w.-]+/g, '<hidden>').replace(/1\/\/[\w.-]+/g, '<hidden>').slice(0, 300);
   return Object.assign(new Error(`Google Drive error${status ? ` (${status})` : ''}: ${text}`), { status: 502, expose: true, drive: true, driveStatus: status });
 }
-const call = async (fn) => { try { return await fn(drive()); } catch (e) { throw clean(e); } };
+const wrongAccount = (actual) => Object.assign(new Error(`Google Drive is locked to ${maskEmail(env('GOOGLE_ACCOUNT_EMAIL'))}, but GOOGLE_REFRESH_TOKEN belongs to ${maskEmail(actual)}. Nothing was uploaded, read or deleted. Run scripts/get-drive-token.js again and sign in with the right account.`), { status: 503, expose: true, drive: true, wrongAccount: true, actualMasked: maskEmail(actual) });
+/**
+ * Checks once per process (and settings) that the token's account is GOOGLE_ACCOUNT_EMAIL.
+ * A match or a mismatch is kept; a network/Google failure is forgotten so the next call checks again.
+ */
+function checkAccount() {
+  const d = drive();
+  if (!accountPromise) {
+    accountPromise = (async () => {
+      let actual;
+      try { actual = await accountEmailOf(d); } catch (e) { throw clean(e); }
+      if (!actual || normEmail(actual) !== normEmail(env('GOOGLE_ACCOUNT_EMAIL'))) throw wrongAccount(actual);
+      return actual;
+    })();
+    accountPromise.catch((e) => { if (!e.wrongAccount) accountPromise = null; });
+  }
+  return accountPromise;
+}
+/** Result of the account check for scripts: { ok, expected, actual } with masked emails; never throws for a mismatch. */
+async function accountStatus() {
+  try { const actual = await checkAccount(); return { ok: true, expected: maskEmail(env('GOOGLE_ACCOUNT_EMAIL')), actual: maskEmail(actual) }; }
+  catch (e) { if (e.wrongAccount) return { ok: false, expected: maskEmail(env('GOOGLE_ACCOUNT_EMAIL')), actual: e.actualMasked, message: e.message }; throw e; }
+}
+// Every Drive request goes through here: the account check runs first, so a wrong account never reaches Drive.
+const call = async (fn) => { await checkAccount(); try { return await fn(drive()); } catch (e) { throw clean(e); } };
 const isNotFound = (e) => e && e.driveStatus === 404;
 const q = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const body = (data) => (Buffer.isBuffer(data) || data instanceof Uint8Array ? Readable.from([Buffer.from(data)]) : data);
@@ -101,4 +137,5 @@ async function list(prefix = '') {
   return out;
 }
 
-module.exports = { SCOPE, FOLDER_NAME, configured, missing, folderId, put, replace, get, getBuffer, remove, exists, list, isNotFound, cleanError: clean };
+module.exports = { SCOPE, FOLDER_NAME, configured, missing, folderId, put, replace, get, getBuffer, remove, exists, list, isNotFound, cleanError: clean,
+  normEmail, maskEmail, accountEmailOf, checkAccount, accountStatus, setClientFactory };

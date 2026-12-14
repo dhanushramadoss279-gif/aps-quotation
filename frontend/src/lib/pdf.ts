@@ -2,18 +2,26 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { amountInWords, inr, lineAmount, totals } from './money';
 import type { Item, Quotation } from './types';
+// Watermark: greyscale copy of the APS logo file (backend/assets/aps-logo.png, colour removed, nothing redrawn), inlined as a data URL.
+import WATERMARK from '../assets/aps-logo-watermark.png?inline';
 
 /**
  * Builds the APS Fabrication quotation PDF (A4) from a saved quotation.
  * Layout follows the three supplied reference PDFs (VA091, VA096, JA520):
  * centred logo, rule, Ref/Date, To + Account Details, SUBJECT, yellow table, GRAND TOTAL, words, Notes, signature,
- * address footer on every page, "Page X of N PTO" labels.
+ * "Page X of N PTO" labels on every page.
+ * Header (logo, GST NO, rule) on the first page only; company address/email/contact footer on the last page only;
+ * a light APS-logo watermark behind the content of every page.
  */
 const PW = 595.28, PH = 841.89, ML = 40, MR = 40, TW = PW - ML - MR;
 const COLS = [40, 255, 66, 66, TW - 40 - 255 - 66 - 66];
 const YELLOW: [number, number, number] = [255, 217, 102];
 const BLACK: [number, number, number] = [0, 0, 0];
-const BODY_TOP = 100, BODY_BOTTOM = PH - 82;
+// Page 1 keeps the header; later pages have no header and start higher. Content may use the page down to CONTENT_BOTTOM,
+// except on the last page, where the company footer starts at FOOTER_TOP.
+const BODY_TOP = 40, CONTENT_BOTTOM = PH - 44, FOOTER_TOP = PH - 82;
+const DEFAULT_GST_NO = '29ANDPA0238J1ZA';
+const WM_W = PW * 0.65, WM_OPACITY = 0.08; // watermark: 65% of the page width, 8% opacity
 const PAD = 8, DESC_W = COLS[1] - 2 * PAD;
 const FS = 8.5, LH = 11.5;
 
@@ -82,21 +90,49 @@ function pack(blocks: Block[], max: number): Block[][] {
   return rows;
 }
 
+/**
+ * Builds the PDF. The blocks after the table (words, notes, signature) must not run into the footer of the last page:
+ * if one does, the layout is made again with a page break before that block, until nothing overlaps.
+ */
 export function buildQuotationPdf(q: Quotation): jsPDF {
+  const breaks = new Set<number>();
+  for (let pass = 0; pass < 25; pass++) {
+    const r = render(q, breaks);
+    if (r.overflow === null || breaks.has(r.overflow)) return r.doc;
+    breaks.add(r.overflow);
+  }
+  return render(q, breaks).doc;
+}
+
+function render(q: Quotation, breaks: Set<number>): { doc: jsPDF; overflow: number | null } {
   const doc = new jsPDF({ unit: 'pt', format: 'a4', compress: true });
   const co = q.company;
+  // ---------- watermark first on every page (behind everything); the image is embedded once (alias) and reused
+  let wm: { w: number; h: number } | null = null;
+  try { const p = doc.getImageProperties(WATERMARK); wm = { w: WM_W, h: (WM_W * p.height) / p.width }; } catch { wm = null; }
+  const watermark = () => {
+    if (!wm) return;
+    doc.saveGraphicsState();
+    doc.setGState(new (doc as any).GState({ opacity: WM_OPACITY, 'stroke-opacity': WM_OPACITY }));
+    doc.addImage(WATERMARK, 'PNG', (PW - wm.w) / 2, (PH - wm.h) / 2, wm.w, wm.h, 'aps-watermark', 'FAST');
+    doc.restoreGraphicsState();
+  };
+  watermark();
+  (doc as any).internal.events.subscribe('addPage', watermark);
   doc.setProperties({ title: `Quotation ${q.refNumber}`, author: co.name });
-  const logoBox = (page1: boolean) => {
+  const logoBox = () => {
     if (!co.logo) return;
     try {
-      const p = doc.getImageProperties(co.logo); const boxW = page1 ? 112 : 92, boxH = page1 ? 70 : 56;
+      const p = doc.getImageProperties(co.logo); const boxW = 112, boxH = 70;
       const s = Math.min(boxW / p.width, boxH / p.height); const w = p.width * s, h = p.height * s;
-      doc.addImage(co.logo, (PW - w) / 2, page1 ? 16 : 14, w, h, undefined, 'FAST');
+      doc.addImage(co.logo, (PW - w) / 2, 16, w, h, undefined, 'FAST');
     } catch { /* ignore a broken logo */ }
   };
 
-  // ---------- first page header
-  logoBox(true);
+  // ---------- first page header (logo, GST NO at the left just above the rule, rule)
+  logoBox();
+  const gstNo = (co.gstNo ?? DEFAULT_GST_NO).trim();
+  if (gstNo) doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(0).text(`GST NO : ${gstNo}`, ML + 4, 88);
   doc.setDrawColor(0); doc.setLineWidth(0.9); doc.line(ML + 4, 94, PW - MR - 14, 94);
   let y = 112;
   doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(0);
@@ -135,7 +171,7 @@ export function buildQuotationPdf(q: Quotation): jsPDF {
   const rowsBlocks = new Map<number, Block[]>();
   const body: any[] = [];
   const cellBase = { halign: 'center' as const, valign: 'top' as const, font: 'helvetica', fontStyle: 'bold' as const, fontSize: 9, textColor: 0, cellPadding: { top: PAD, bottom: PAD, left: 2, right: 2 } };
-  const maxRow = BODY_BOTTOM - BODY_TOP - 30;
+  const maxRow = CONTENT_BOTTOM - BODY_TOP - 30;
   q.items.forEach((it, i) => {
     const blocks = describe(doc, it);
     const chunks = pack(blocks, maxRow - 2 * PAD);
@@ -166,7 +202,7 @@ export function buildQuotationPdf(q: Quotation): jsPDF {
 
   const bottoms = new Map<number, number>();
   autoTable(doc, {
-    startY: tableStart, margin: { left: ML, right: MR, top: BODY_TOP, bottom: 82 }, tableWidth: TW,
+    startY: tableStart, margin: { left: ML, right: MR, top: BODY_TOP, bottom: PH - CONTENT_BOTTOM }, tableWidth: TW,
     head: [['Sl. No', 'Description of the works', 'Qty', 'Rate', 'Amount']],
     body, foot, showHead: 'firstPage', showFoot: 'lastPage',
     theme: 'plain', rowPageBreak: 'avoid',
@@ -190,47 +226,65 @@ export function buildQuotationPdf(q: Quotation): jsPDF {
   doc.setPage(lastPage);
   let cursor: number = lastTable.finalY;
 
-  const ensure = (h: number) => { if (cursor + h > BODY_BOTTOM) { doc.addPage(); cursor = BODY_TOP - 8; } };
+  // Blocks after the table. Each block gets a number; a number in `breaks` starts a new page first.
+  const placed: { k: number; page: number; bottom: number }[] = []; let k = 0;
+  const block = (need: number, draw: () => void) => {
+    const id = k++;
+    if (breaks.has(id) || cursor + need > CONTENT_BOTTOM) { doc.addPage(); cursor = BODY_TOP; }
+    draw();
+    placed.push({ k: id, page: doc.getNumberOfPages(), bottom: cursor });
+  };
 
   // ---------- words, notes, signature
-  ensure(30);
-  doc.setFont('helvetica', 'bold').setFontSize(9.5).setTextColor(0);
-  const words = `Rupees in words: ${amountInWords(q.grandTotal)}`;
-  cursor += 14;
-  for (const ln of lines(doc, words, TW)) { doc.text(ln, ML + 2, cursor); cursor += 12.5; }
+  doc.setFont('helvetica', 'bold').setFontSize(9.5);
+  const words = lines(doc, `Rupees in words: ${amountInWords(q.grandTotal)}`, TW);
+  block(Math.max(30, 14 + words.length * 12.5), () => {
+    doc.setFont('helvetica', 'bold').setFontSize(9.5).setTextColor(0);
+    cursor += 14;
+    for (const ln of words) { doc.text(ln, ML + 2, cursor); cursor += 12.5; }
+  });
 
   const noteLines = q.notes.split('\n').map((l) => l.trim()).filter(Boolean);
   if (noteLines.length) {
-    ensure(46); cursor += 12;
-    doc.setFont('helvetica', 'bold').setFontSize(8.5); underlined(doc, 'Notes:', ML + 2, cursor); cursor += 14;
+    block(46, () => { cursor += 12; doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(0); underlined(doc, 'Notes:', ML + 2, cursor); cursor += 14; });
     let n = 0;
     for (const raw of noteLines) {
       const isBullet = /^[•\-*]\s*/.test(raw); const t = raw.replace(/^[•\-*]\s*/, '');
       doc.setFont('helvetica', 'normal').setFontSize(8.5);
-      const ls = lines(doc, t, 400 - (isBullet ? 14 : 0)); ensure(ls.length * 11.5 + 2);
-      if (!isBullet) { n++; doc.text(`${n}.`, ML + 16, cursor); }
-      else doc.text('•', ML + 34, cursor);
-      for (const l of ls) { doc.text(l, ML + (isBullet ? 46 : 36), cursor); cursor += 11.5; }
-      cursor += 2;
+      const ls = lines(doc, t, 400 - (isBullet ? 14 : 0));
+      if (!isBullet) n++;
+      const num = n;
+      block(ls.length * 11.5 + 2, () => {
+        doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(0);
+        if (!isBullet) doc.text(`${num}.`, ML + 16, cursor);
+        else doc.text('•', ML + 34, cursor);
+        for (const l of ls) { doc.text(l, ML + (isBullet ? 46 : 36), cursor); cursor += 11.5; }
+        cursor += 2;
+      });
     }
   }
-  ensure(co.showSignature && co.signature ? 90 : 50); cursor += 20;
-  doc.setFont('helvetica', 'bold').setFontSize(8.5).text('Yours faithfully', 440, cursor);
-  if (co.showSignature && co.signature) { try { doc.addImage(co.signature, 'PNG', 438, cursor + 4, 78, 39, undefined, 'FAST'); } catch { /* ignore */ } cursor += 48; }
+  block(co.showSignature && co.signature ? 90 : 50, () => {
+    cursor += 20;
+    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(0).text('Yours faithfully', 440, cursor);
+    if (co.showSignature && co.signature) { try { doc.addImage(co.signature, 'PNG', 438, cursor + 4, 78, 39, undefined, 'FAST'); } catch { /* ignore */ } cursor += 48; }
+  });
 
-  // ---------- every page: logo (pages 2+), footer, page label
+  // ---------- company footer on the last page only; page label on every page
   const N = doc.getNumberOfPages();
+  // A block on the last page that reaches into the footer area: the caller makes the layout again with a break before it.
+  const overflow = placed.find((b) => b.page === N && b.bottom > FOOTER_TOP)?.k ?? null;
   for (let p = 1; p <= N; p++) {
     doc.setPage(p);
-    if (p > 1) logoBox(false);
-    doc.setFont('helvetica', 'bold').setFontSize(7.5).setTextColor(0);
-    let fy = PH - 66;
-    for (const ln of lines(doc, co.address, 470)) { doc.text(ln, PW / 2, fy, { align: 'center' }); fy += 9.5; }
-    if (co.email) { doc.setTextColor(5, 80, 190); const w = doc.getTextWidth(co.email); doc.textWithLink(co.email, (PW - w) / 2, fy, { url: `mailto:${co.email}` }); doc.setLineWidth(0.5).setDrawColor(5, 80, 190).line((PW - w) / 2, fy + 1.3, (PW + w) / 2, fy + 1.3); doc.setTextColor(0); fy += 9.5; }
-    for (const ln of lines(doc, co.contactLine, 470)) { doc.text(ln, PW / 2, fy, { align: 'center' }); fy += 9.5; }
-    doc.setFontSize(7.5).setFont('helvetica', p === N ? 'normal' : 'bold').text(p < N ? `Page ${p} of ${N} PTO` : `Page ${p} of ${N}....`, PW - MR - 2, PH - 24, { align: 'right' });
+    if (p === N) {
+      doc.setFont('helvetica', 'bold').setFontSize(7.5).setTextColor(0);
+      let fy = PH - 66;
+      for (const ln of lines(doc, co.address, 470)) { doc.text(ln, PW / 2, fy, { align: 'center' }); fy += 9.5; }
+      if (co.email) { doc.setTextColor(5, 80, 190); const w = doc.getTextWidth(co.email); doc.textWithLink(co.email, (PW - w) / 2, fy, { url: `mailto:${co.email}` }); doc.setLineWidth(0.5).setDrawColor(5, 80, 190).line((PW - w) / 2, fy + 1.3, (PW + w) / 2, fy + 1.3); doc.setTextColor(0); fy += 9.5; }
+      for (const ln of lines(doc, co.contactLine, 470)) { doc.text(ln, PW / 2, fy, { align: 'center' }); fy += 9.5; }
+    }
+    doc.setTextColor(0).setFontSize(7.5).setFont('helvetica', p === N ? 'normal' : 'bold').text(p < N ? `Page ${p} of ${N} PTO` : `Page ${p} of ${N}....`, PW - MR - 2, PH - 24, { align: 'right' });
   }
-  return doc;
+  return { doc, overflow };
 }
 
 export const recompute = (q: Quotation): Quotation => {

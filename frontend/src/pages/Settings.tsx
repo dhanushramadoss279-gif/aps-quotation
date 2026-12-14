@@ -21,7 +21,7 @@ export default function SettingsPage() {
     <div className="grid lg:grid-cols-3 gap-4 items-start">
       <div className="lg:col-span-2 space-y-4">
         <section className="card p-4"><h2 className="font-semibold text-primary mb-3">Company</h2><div className="grid sm:grid-cols-2 gap-3">
-          {t('name', 'Company name')}{t('tagline', 'Tagline')}{t('established', 'Established')}{t('email', 'Email')}{t('phone', 'Phone (optional)')}
+          {t('name', 'Company name')}{t('tagline', 'Tagline')}{t('established', 'Established')}{t('email', 'Email')}{t('phone', 'Phone (optional)')}{t('gstNo', 'GST number (printed as "GST NO" on the first page; leave empty to hide)')}
           <Field label="Address" className="sm:col-span-2"><textarea className="input" rows={2} value={c.address} onChange={(e) => setC({ address: e.target.value })} /></Field>
           <Field label="Contact line printed in the footer" className="sm:col-span-2"><input className="input" value={c.contactLine} onChange={(e) => setC({ contactLine: e.target.value })} /></Field></div></section>
         <section className="card p-4"><h2 className="font-semibold text-primary mb-3">Bank (Account Details on the PDF)</h2><div className="grid sm:grid-cols-2 gap-3">{t('bankName', 'Bank name')}{t('accountNo', 'Account number')}{t('ifsc', 'IFSC code')}{t('branch', 'Branch')}</div>

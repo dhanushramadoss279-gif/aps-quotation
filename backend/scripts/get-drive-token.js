@@ -5,7 +5,7 @@
 // in the browser. The client secret and the authorization code are never printed.
 //
 //   1. Stop the APS server first (this script listens on port 4000).
-//   2. Put GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend/.env
+//   2. Put GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_ACCOUNT_EMAIL (the one Google account allowed) in backend/.env
 //   3. cd backend ; node scripts/get-drive-token.js
 //   4. Open the printed link, allow access, then copy the token from this terminal into backend/.env as GOOGLE_REFRESH_TOKEN
 //
@@ -14,12 +14,14 @@
 //
 // The callback is served on both 127.0.0.1 and ::1, so http://localhost:4000 works whichever one the browser uses.
 // Wrong or stray requests are answered and ignored; the script keeps waiting until the real callback or 5 minutes.
+// Account lock: after sign-in Drive is asked which account was used. If it is not GOOGLE_ACCOUNT_EMAIL, the refresh
+// token is NOT printed (it is revoked at Google instead) and you are told to run the script again with the right account.
 const http = require('http');
 const crypto = require('crypto');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
-const { auth } = require('googleapis/build/src/apis/drive');
-const { SCOPE } = require('../src/storage');
+const { auth, drive: makeDrive } = require('googleapis/build/src/apis/drive');
+const { SCOPE, normEmail, maskEmail, accountEmailOf } = require('../src/storage');
 
 const PORT = 4000;
 const HOSTS = ['127.0.0.1', '::1'];
@@ -27,6 +29,7 @@ const REDIRECT = `http://localhost:${PORT}/oauth2callback`;
 const TIMEOUT_MS = 5 * 60 * 1000;
 const id = String(process.env.GOOGLE_CLIENT_ID || '').trim();
 const secret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+const allowed = normEmail(process.env.GOOGLE_ACCOUNT_EMAIL);
 
 // ---------- every way the script can end prints its reason
 let reason = 'the script ended unexpectedly';
@@ -45,6 +48,7 @@ process.on('uncaughtException', (e) => end(1, 'unexpected error: ' + scrub(e && 
 process.on('unhandledRejection', (e) => end(1, 'unexpected error: ' + scrub(e && e.message)));
 
 if (!id || !secret) end(1, 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set in backend/.env first.');
+if (!allowed) end(1, 'GOOGLE_ACCOUNT_EMAIL must be set in backend/.env first (the one Google account that may store the quotations).');
 secrets.push(secret);
 
 const oauth = new auth.OAuth2(id, secret, REDIRECT);
@@ -89,6 +93,24 @@ async function handle(req, res) {
       return finish(res, 500, 'No refresh token', 'Google did not send a refresh token. See the terminal.', 1,
         'Google did not return a refresh token. Remove this app under https://myaccount.google.com/permissions and run the script again.');
     }
+    secrets.push(tokens.refresh_token);
+    // Which account was used? Only the allowed one gets its token printed.
+    oauth.setCredentials(tokens);
+    let used = '';
+    try { used = await accountEmailOf(makeDrive({ version: 'v3', auth: oauth, timeout: 30_000 })); }
+    catch (e) {
+      await oauth.revokeToken(tokens.refresh_token).catch(() => {});
+      return finish(res, 500, 'Check failed', 'The signed-in account could not be checked. See the terminal.', 1,
+        `the signed-in Google account could not be checked (${scrub(e?.response?.data?.error?.message || e?.message)}), so no token was printed. Run the script again.`);
+    }
+    if (normEmail(used) !== allowed) {
+      await oauth.revokeToken(tokens.refresh_token).catch(() => {}); // the wrong account's access is withdrawn at once
+      console.log(`\nWRONG GOOGLE ACCOUNT: you signed in as ${maskEmail(used)}, but GOOGLE_ACCOUNT_EMAIL is ${maskEmail(allowed)}.`);
+      console.log('No refresh token was printed, and the access just granted was revoked.');
+      return finish(res, 403, 'Wrong Google account', 'This is not the Google account allowed for APS Quotation. No token was issued. Look at the terminal.', 1,
+        `wrong Google account (${maskEmail(used)} instead of ${maskEmail(allowed)}). Run the script again and choose the right account on the Google sign-in page.`);
+    }
+    console.log(`Signed-in account matches GOOGLE_ACCOUNT_EMAIL (${maskEmail(used)}).`);
     const scopeOk = String(tokens.scope || '').split(' ').includes(SCOPE);
     return finish(res, 200, 'Done', 'Access granted. The refresh token is shown in the terminal window. You can close this tab.', 0,
       'success: the refresh token is printed above.', () => {

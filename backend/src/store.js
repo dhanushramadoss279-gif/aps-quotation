@@ -143,7 +143,12 @@ module.exports = {
   },
   removeFinish: async (id) => { await db(); return (await Finish.deleteOne({ _id: String(id) })).deletedCount === 1; },
 
-  getSettings: async () => { await db(); const s = await Setting.findById(SETTINGS_ID, { _id: 0 }).lean(); return s; },
+  getSettings: async () => {
+    await db(); const s = await Setting.findById(SETTINGS_ID, { _id: 0 }).lean();
+    // Settings saved before the GST number existed get the default; an empty value saved on purpose is kept.
+    if (s && s.company && s.company.gstNo === undefined) s.company.gstNo = defaults.company().gstNo;
+    return s;
+  },
   saveSettings: async (s) => {
     await db();
     return Setting.findOneAndUpdate({ _id: SETTINGS_ID }, { $set: { company: s.company, defaults: s.defaults } }, { upsert: true, returnDocument: 'after', projection: { _id: 0 } }).lean();

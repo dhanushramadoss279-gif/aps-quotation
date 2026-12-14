@@ -1,13 +1,19 @@
 import type { Quotation, Company, Item } from './lib/types';
 
 // Login token from POST /api/login. Kept in sessionStorage (gone when the tab closes), sent on every request.
+// The role stored next to it only decides which buttons are shown; the server checks the role inside the signed token.
 const TOKEN_KEY = 'aps_token';
+const WHO_KEY = 'aps_who';
+export type Role = 'admin' | 'user';
+export interface Who { username: string; role: Role }
 export const AUTH_EVENT = 'aps:logged-out';
 export const session = {
   token: () => sessionStorage.getItem(TOKEN_KEY) || '',
-  save: (t: string) => sessionStorage.setItem(TOKEN_KEY, t),
+  who: (): Who | null => { try { const w = JSON.parse(sessionStorage.getItem(WHO_KEY) || 'null'); return w && (w.role === 'admin' || w.role === 'user') ? w : null; } catch { return null; } },
+  save: (t: string, who: Who) => { sessionStorage.setItem(TOKEN_KEY, t); sessionStorage.setItem(WHO_KEY, JSON.stringify(who)); },
+  saveWho: (who: Who) => sessionStorage.setItem(WHO_KEY, JSON.stringify(who)),
   /** Forget the token and send the app back to the login page. */
-  logout: () => { sessionStorage.removeItem(TOKEN_KEY); window.dispatchEvent(new Event(AUTH_EVENT)); },
+  logout: () => { sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(WHO_KEY); window.dispatchEvent(new Event(AUTH_EVENT)); },
 };
 
 async function send(method: string, path: string, body?: unknown): Promise<Response> {
@@ -42,7 +48,8 @@ export interface RestoreResult { found: number; restored: string[]; skipped: num
 export interface Finish { _id: string; name: string }
 export interface Material { _id: string; name: string; grade?: string; workTitle?: string; unit?: string }
 export const api = {
-  login: async (password: string) => { const r = await req<{ token: string }>('POST', '/login', { password }); session.save(r.token); },
+  login: async (username: string, password: string): Promise<Who> => { const r = await req<{ token: string } & Who>('POST', '/login', { username, password }); const who = { username: r.username, role: r.role }; session.save(r.token, who); return who; },
+  me: () => req<Who>('GET', '/me'),
   materials: () => req<Material[]>('GET', '/materials'),
   addMaterial: (m: { name: string; grade: string; workTitle: string; unit: string }) => req<Material>('POST', '/materials', m),
   removeMaterial: (id: string) => req<{ ok: boolean }>('DELETE', `/materials/${id}`),

@@ -28,6 +28,7 @@ module.exports = {
     phone: '', email: 'anandhaps@gmail.com',
     contactLine: 'Contact no. Office : 9019595821, 7204139244 , Mobile: 6360400354',
     logo: dataUrl(path.join(__dirname, '..', 'assets', 'aps-logo.png'), 'image/png'), signature: dataUrl(path.join(__dirname, '..', 'assets', 'signature.png'), 'image/png'), showSignature: true,
+    gstNo: '29ANDPA0238J1ZA', // printed as "GST NO : ..." in the PDF header (first page)
     bankName: 'State Bank of India', accountNo: '32806512905', ifsc: 'SBIN0004932', branch: 'RPC Layout',
   }),
   notes: [

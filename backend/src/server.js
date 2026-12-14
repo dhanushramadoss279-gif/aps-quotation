@@ -54,12 +54,19 @@ function createApp() {
   app.get('/api/health', (_q, res) => res.json({ ok: true }));
   app.post('/api/login', loginLimit, (req, res, next) => {
     if (!auth.configured()) return next(auth.notConfigured());
-    if (!auth.checkPassword((req.body ?? {}).password)) return next(err(401, 'Wrong password.'));
-    res.json({ token: auth.issueToken(), expiresIn: auth.TTL_S });
+    const b = req.body ?? {};
+    const who = auth.checkLogin(typeof b.username === 'string' ? b.username : '', typeof b.password === 'string' ? b.password : '');
+    if (!who) return next(err(401, 'Wrong username or password.'));
+    res.json({ token: auth.issueToken(who), expiresIn: auth.TTL_S, username: who.username, role: who.role });
   });
 
   // ---------- everything below needs "Authorization: Bearer <token>"
   app.use('/api', auth.require);
+  app.get('/api/me', (req, res) => res.json({ username: req.auth.username, role: req.auth.role }));
+  // Every route that deletes data or Drive files also needs the admin role (403 for a normal user).
+  const adminOnly = auth.requireAdmin;
+  // Safety net: any DELETE request under /api, including ones added later, needs the admin role too.
+  app.use('/api', (req, res, next) => (req.method === 'DELETE' ? adminOnly(req, res, next) : next()));
 
   app.get('/api/materials', wrap(async (_q, res) => res.json(await store.materials())));
   app.post('/api/materials', writeLimit, wrap(async (req, res) => {
@@ -69,7 +76,7 @@ function createApp() {
     if (!doc) throw err(409, 'This material is already in the list.');
     res.status(201).json(doc);
   }));
-  app.delete('/api/materials/:id', writeLimit, wrap(async (req, res) => {
+  app.delete('/api/materials/:id', adminOnly, writeLimit, wrap(async (req, res) => {
     if (!(await store.removeMaterial(String(req.params.id)))) throw err(404, 'Material not found.');
     res.json({ ok: true });
   }));
@@ -81,7 +88,7 @@ function createApp() {
     if (!doc) throw err(409, 'This finish is already in the list.');
     res.status(201).json(doc);
   }));
-  app.delete('/api/finishes/:id', writeLimit, wrap(async (req, res) => {
+  app.delete('/api/finishes/:id', adminOnly, writeLimit, wrap(async (req, res) => {
     if (!(await store.removeFinish(String(req.params.id)))) throw err(404, 'Finish not found.');
     res.json({ ok: true });
   }));
@@ -162,7 +169,7 @@ function createApp() {
     await sendDriveFile(res, pic.fileId, headers);
   }));
   // Deletes the Drive files first (to the Drive trash), then the quotation; if Drive fails nothing is deleted.
-  app.delete('/api/quotations/:id', writeLimit, wrap(async (req, res) => {
+  app.delete('/api/quotations/:id', adminOnly, writeLimit, wrap(async (req, res) => {
     const doc = await store.get(idParam(req));
     if (!doc) throw notFound();
     await Q.removeFiles(doc);
@@ -185,7 +192,7 @@ function createApp() {
 }
 
 async function main() {
-  if (!auth.configured()) console.warn('WARNING: APP_PASSWORD is not set - every API call will be refused until it is set.');
+  if (!auth.configured()) console.warn('WARNING: ' + auth.notConfigured().message + ' Every API call will be refused until it is fixed.');
   try { await store.connect(); } catch (e) { console.error('Cannot start: ' + e.message); process.exit(1); }
   const port = parseInt(process.env.PORT || '4000', 10);
   createApp().listen(port, () => console.log(`APS Quotation Generator running on http://localhost:${port}  (MongoDB connected)`));

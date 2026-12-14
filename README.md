@@ -1,9 +1,9 @@
 # APS Fabrication - Simple Quotation Generator (demo)
 
-React + TypeScript + Vite + Tailwind | Node.js + Express | MongoDB Atlas (Mongoose) | jsPDF + AutoTable | password login
+React + TypeScript + Vite + Tailwind | Node.js + Express | MongoDB Atlas (Mongoose) | jsPDF + AutoTable | username + password login (admin and user)
 
 Workflow: **Customer details -> choose a material (10 samples) -> specifications, quantity, rate -> automatic totals -> PDF preview -> download.**
-Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a password first. After each save the PDF, a JSON copy of the quotation and its pictures are stored in **Google Drive** (your own account). Saved quotations are never changed: editing one saves a new revision (400 -> 400_1, 400_2, ...).
+Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a username and password first (two accounts: an admin, and a normal user who can do everything except delete). After each save the PDF, a JSON copy of the quotation and its pictures are stored in **Google Drive** (your own account). Saved quotations are never changed: editing one saves a new revision (400 -> 400_1, 400_2, ...).
 
 ## 1. Install and run on Windows
 
@@ -13,11 +13,14 @@ Install **Node.js LTS** (20.19 or newer, https://nodejs.org).
 
 ```
 MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/aps?retryWrites=true&w=majority
-APP_PASSWORD=<the password people type on the login page>
+ADMIN_USERNAME=<admin login name>
+ADMIN_PASSWORD=<admin password>
+USER_USERNAME=<normal user login name>
+USER_PASSWORD=<normal user password>
 ```
 
 * `MONGODB_URI`: in Atlas, **Connect > Drivers**. Put a database name (e.g. `aps`) after `.net/`. In **Network Access**, allow the IP address of this computer (and of Render, see below).
-* `APP_PASSWORD`: choose a long password. Changing it later logs every open browser out.
+* `ADMIN_*` / `USER_*`: two accounts. The **admin** can do everything; the **user** can do everything except delete (quotations with their Drive files, materials, finishes). Use two different usernames and long passwords. If any of the four is missing, or both usernames are the same, every login is refused. Changing any of them later logs every open browser out.
 * `backend/.env` is listed in `.gitignore` and must never be committed or shared. The server never prints the connection string or sends it to the browser.
 
 **Google Drive (PDFs, JSON copies, pictures).** The app uses your own Google account with the narrow permission *drive.file* (it can only see the files it created). Without these settings quotations are still saved, but the PDF stays "pending".
@@ -30,11 +33,13 @@ APP_PASSWORD=<the password people type on the login page>
 GOOGLE_CLIENT_ID=<client ID>
 GOOGLE_CLIENT_SECRET=<client secret>
 GOOGLE_REFRESH_TOKEN=
+GOOGLE_ACCOUNT_EMAIL=<the one Google account that stores the quotations>
 GOOGLE_DRIVE_FOLDER_ID=
 ```
 
-4. Stop the APS server (the next step uses port 4000), then run `cd backend; node scripts/get-drive-token.js`, open the printed link and allow access. The refresh token is printed only in the terminal: copy it into `GOOGLE_REFRESH_TOKEN`.
-5. Check it: `node scripts/test-storage.js` uploads, reads back, replaces and deletes a small test file and prints PASS or FAIL. Leave `GOOGLE_DRIVE_FOLDER_ID` empty: a folder **APS Quotations** is created once and used (the script prints its ID; a folder you made yourself in Drive cannot be used with drive.file).
+   **Account lock:** `GOOGLE_ACCOUNT_EMAIL` is required. Drive is used only when the account behind the refresh token is exactly this account (upper/lower case and spaces are ignored). The server checks it before its first Drive call; with any other account every Drive upload, read and delete is refused, and saved quotations stay "PDF pending".
+4. Stop the APS server (the next step uses port 4000), then run `cd backend; node scripts/get-drive-token.js`, open the printed link and allow access. The refresh token is printed only in the terminal: copy it into `GOOGLE_REFRESH_TOKEN`. If you sign in with a different account than `GOOGLE_ACCOUNT_EMAIL`, no token is printed (the access is revoked again): run the script again and choose the right account.
+5. Check it: `node scripts/test-storage.js` first checks the account (shown masked, e.g. `ab***@gmail.com`), then uploads, reads back, replaces and deletes a small test file and prints PASS or FAIL. Leave `GOOGLE_DRIVE_FOLDER_ID` empty: a folder **APS Quotations** is created once and used (the script prints its ID; a folder you made yourself in Drive cannot be used with drive.file).
 6. Old quotations keep their pictures inside MongoDB until you move them: `node scripts/move-images-to-drive.js --dry-run` (counts only), then `node scripts/move-images-to-drive.js`. It is resumable and removes a picture from MongoDB only after the upload to Drive is confirmed.
 
 The Google values are read only from the environment: they are never sent to the browser, written to Drive or logged.
@@ -62,7 +67,7 @@ node scripts/migrate-json-to-mongo.js            # add --overwrite-settings to r
 
 It is safe to run again: records already in MongoDB (same id, or a material/finish with the same name) are skipped.
 
-**Deploying on Render.** `render.yaml` builds the frontend and runs `node backend/src/server.js`. In the Render dashboard, open **Environment** and add `MONGODB_URI`, `APP_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` and, if you set one, `GOOGLE_DRIVE_FOLDER_ID` (the values are never kept in the repository). In Atlas Network Access allow Render's outbound IP addresses (or 0.0.0.0/0 together with a strong database password).
+**Deploying on Render.** `render.yaml` builds the frontend and runs `node backend/src/server.js`. In the Render dashboard, open **Environment** and add `MONGODB_URI`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `USER_USERNAME`, `USER_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GOOGLE_ACCOUNT_EMAIL` and, if you set one, `GOOGLE_DRIVE_FOLDER_ID` (the values are never kept in the repository). In Atlas Network Access allow Render's outbound IP addresses (or 0.0.0.0/0 together with a strong database password).
 
 **Tests.** `cd backend; npm test`. Tests that need no database always run. The database tests run only when `TEST_MONGODB_URI` points to a **separate, disposable** database (they delete everything in it), e.g. `$env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test"; npm test`. Otherwise they are skipped. Google Drive is replaced by an in-memory stand-in in the tests; `node scripts/test-storage.js` is the live Drive check.
 
@@ -74,7 +79,7 @@ It is safe to run again: records already in MongoDB (same id, or a material/fini
 
 ## 2. The PDF
 
-Built in the browser with jsPDF + AutoTable from the saved quotation, following your three reference PDFs (VA091, VA096, JA520): centred logo and rule, Ref.No / Date, To, Account Details, PROJECT ADDRESS, SUBJECT line, yellow table (Sl. No | Description of the works | Qty | Rate | Amount), GRAND TOTAL, Rupees in words, Notes, "Yours faithfully" with signature, address/email/contact footer on every page, and "Page 1 of 2 PTO" labels. Long quotations flow onto extra pages; pictures/sketches can be added to any item like in your JA520 and VA096 quotations.
+Built in the browser with jsPDF + AutoTable from the saved quotation, following your three reference PDFs (VA091, VA096, JA520): on the first page only the centred logo, "GST NO : ..." at the left and the rule (the GST number is editable in Settings; default 29ANDPA0238J1ZA), then Ref.No / Date, To, Account Details, PROJECT ADDRESS, SUBJECT line, yellow table (Sl. No | Description of the works | Qty | Rate | Amount), GRAND TOTAL, Rupees in words, Notes, "Yours faithfully" with signature, the address/email/contact footer on the last page only (blocks that would reach into it move to a new last page), "Page 1 of 2 PTO" labels on every page, and a very light APS-logo watermark (greyscale copy of `backend/assets/aps-logo.png`, about 8% opacity, embedded once) behind every page. The form preview, the PDF uploaded to Google Drive and "Open PDF" all use the same code (`frontend/src/lib/pdf.ts`). Long quotations flow onto extra pages; pictures/sketches can be added to any item like in your JA520 and VA096 quotations.
 
 Each item prints: optional work title, "Using Materials:" with the material and the Grade / Thickness / Size / Finish you typed plus extra description lines, the pictures, and an optional "Specification:" paragraph. Unit `Ls` is a lump sum: the amount is the value you enter.
 
@@ -92,7 +97,7 @@ Each item prints: optional work title, "Using Materials:" with the material and 
 
 ## 4. Security
 
-* **Login:** one shared password in the `APP_PASSWORD` environment variable (never in the code or the browser). A correct password returns a signed token (HMAC-SHA256, valid 12 hours) that the browser keeps in `sessionStorage` (cleared when the tab closes) and sends with every request. Every `/api` route except `/api/health` and `/api/login` answers 401 without a valid token, and the app shows the login page again. **Logout** forgets the token. Login attempts are limited to 10 per 15 minutes per IP address. If `APP_PASSWORD` is not set, the server refuses all data requests.
+* **Login:** two accounts from the `ADMIN_USERNAME`/`ADMIN_PASSWORD` and `USER_USERNAME`/`USER_PASSWORD` environment variables (never in the code or the browser), compared in constant time. A correct login returns a signed token (HMAC-SHA256, valid 12 hours, with the role "admin" or "user" inside the signed part) that the browser keeps in `sessionStorage` (cleared when the tab closes) and sends with every request. Every `/api` route except `/api/health` and `/api/login` answers 401 without a valid token, and the app shows the login page again. **Logout** forgets the token. Login attempts are limited to 10 per 15 minutes per IP address. `GET /api/me` returns the username and role. Every delete route (and any `DELETE` request) answers 403 for the normal user; the app also hides the delete buttons for them. If an account variable is missing, the server refuses all data requests.
 * **Database:** the connection string comes only from `MONGODB_URI`; error messages and logs hide it.
 * Helmet security headers, CORS limited to same-origin (optional `CORS_ORIGIN` env var for the dev server), rate limits (general and for write calls), server-side validation of every field and image, request-size limit. Money is kept as decimal strings and calculated with integer maths (never floating point).
 
@@ -100,7 +105,7 @@ Each item prints: optional work title, "Using Materials:" with the material and 
 
 Tested here (Linux sandbox):
 * Frontend type-check and production build.
-* Backend tests without a database: validation, money maths, security headers, login gate (token, tampered/expired tokens, rate limit, missing APP_PASSWORD).
+* Backend tests without a database: validation, money maths, security headers, login gate (two accounts, role in the token, tampered/expired tokens, rate limit, missing account variables, 403 on every delete route for the normal user).
 * Backend tests against a real local MongoDB: seeding, create / read / search / edit / delete, concurrent writes, settings snapshot, materials and finishes (including duplicate protection under concurrent requests); the migration script (run twice: second run skips everything).
 * Not yet tested against MongoDB **Atlas** itself (needs your `backend/.env`).
 * The complete screen flow in a real browser (Chromium) against the real server: create, live totals, picture upload, PDF preview, save, download, edit, list, validation message, delete, phone-width layout. No console errors.
@@ -112,4 +117,4 @@ Tested here (Linux sandbox):
 
 ## 6. Deploying on Vercel (optional)
 
-`vercel.json` serves the frontend and runs the Express API as a serverless function (`api/index.js`). Set `MONGODB_URI` and `APP_PASSWORD` in the Vercel project's Environment Variables. With MongoDB the data is now permanent on Vercel too. Not tested: the Vercel deployment itself.
+`vercel.json` serves the frontend and runs the Express API as a serverless function (`api/index.js`). Set `MONGODB_URI`, the four `ADMIN_*`/`USER_*` values and the `GOOGLE_*` values in the Vercel project's Environment Variables. With MongoDB the data is now permanent on Vercel too. Not tested: the Vercel deployment itself.

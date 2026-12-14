@@ -14,13 +14,21 @@ services:
       # Secrets: set the values in the Render dashboard (Environment). Never put them in this file.
       - key: MONGODB_URI
         sync: false
-      - key: APP_PASSWORD
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: USER_USERNAME
+        sync: false
+      - key: USER_PASSWORD
         sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
       - key: GOOGLE_REFRESH_TOKEN
+        sync: false
+      - key: GOOGLE_ACCOUNT_EMAIL
         sync: false
       - key: GOOGLE_DRIVE_FOLDER_ID
         sync: false

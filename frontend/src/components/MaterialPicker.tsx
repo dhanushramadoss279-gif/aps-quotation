@@ -8,7 +8,7 @@ const norm = (s?: string) => (s ?? '').trim().toLowerCase();
  *  "+" saves what is typed as a new material, "-" removes a saved material from the list. */
 export default function MaterialPicker({ value, grade, workTitle, materials, onType, onPick, onAdd, onRemove }: {
   value: string; grade: string; workTitle: string; materials: Material[];
-  onType: (v: string) => void; onPick: (m: Material) => void; onAdd: () => void; onRemove: (m: Material) => void;
+  onType: (v: string) => void; onPick: (m: Material) => void; onAdd: () => void; onRemove?: (m: Material) => void;
 }) {
   const [open, setOpen] = useState(false); const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -38,7 +38,7 @@ export default function MaterialPicker({ value, grade, workTitle, materials, onT
               <button type="button" className="flex-1 text-left min-w-0" onClick={() => { onPick(m); setOpen(false); }}>
                 <span className="font-medium">{m.name}</span>
               </button>
-              <button type="button" className="btn btn-danger btn-sm !px-2" aria-label={`Remove ${m.name} from list`} title="Remove from list" onClick={() => onRemove(m)}><Minus size={13} /></button>
+              {onRemove && <button type="button" className="btn btn-danger btn-sm !px-2" aria-label={`Remove ${m.name} from list`} title="Remove from list" onClick={() => onRemove(m)}><Minus size={13} /></button>}
             </div>))}
         </div>)}
     </div>);

@@ -1,4 +1,4 @@
-export interface Company { name: string; tagline: string; established: string; address: string; phone: string; email: string; contactLine: string; logo: string; signature: string; showSignature: boolean; bankName: string; accountNo: string; ifsc: string; branch: string }
+export interface Company { name: string; tagline: string; established: string; address: string; phone: string; email: string; contactLine: string; logo: string; signature: string; /** Printed as "GST NO : ..." in the first-page header; empty = not printed. */ gstNo?: string; showSignature: boolean; bankName: string; accountNo: string; ifsc: string; branch: string }
 export interface Item {
   workTitle: string; materialName: string; grade: string; thickness: string; size: string; finish: string;
   description: string; materialsHeading: boolean; specHeading: boolean; listStyle: 'number' | 'alpha' | 'none'; specification: string; images: string[];

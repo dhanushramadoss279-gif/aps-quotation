@@ -4,7 +4,7 @@
 // api.test.js still covers everything that needs no database.
 //   PowerShell:  $env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test" ; npm test
 const TEST_URI = process.env.TEST_MONGODB_URI || '';
-Object.assign(process.env, { APP_PASSWORD: 'test-password-123', MONGODB_URI: TEST_URI });
+Object.assign(process.env, { ADMIN_USERNAME: 'boss', ADMIN_PASSWORD: 'admin-pass-123', USER_USERNAME: 'staff', USER_PASSWORD: 'user-pass-456', MONGODB_URI: TEST_URI });
 const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/server');
@@ -34,7 +34,7 @@ Object.assign(storage, {
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const PNG_BYTES = Buffer.from(PNG.split(',')[1], 'base64');
 const PDF = (t) => Buffer.from('%PDF-1.4\n% ' + t + '\n%%EOF');
-let server; let base; let token;
+let server; let base; let token; let userToken;
 before(async () => {
   if (skip) return;
   await store.connect({ seed: false });
@@ -45,7 +45,8 @@ before(async () => {
 beforeEach(async () => {
   if (skip) return;
   server = createApp().listen(0); base = `http://127.0.0.1:${server.address().port}/api`;
-  token = (await (await fetch(base + '/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'test-password-123' }) })).json()).token;
+  const loginAs = async (username, password) => (await (await fetch(base + '/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password }) })).json()).token;
+  token = await loginAs('boss', 'admin-pass-123'); userToken = await loginAs('staff', 'user-pass-456');
 });
 afterEach(() => { server?.close(); server = null; });
 after(async () => { if (!skip) await store.close().catch(() => {}); });
@@ -178,7 +179,7 @@ test('Drive: pictures, PDF and JSON; revision has its own copies; original files
   assert.equal(drive.files.get(s1.pdfFileId).name, 'Q-700.pdf'); assert.equal(drive.files.get(s1.jsonFileId).name, 'Q-700.json');
   const json = JSON.parse(drive.files.get(s1.jsonFileId).data.toString());
   assert.equal(json.quotation.refNumber, '700'); assert.equal(json.quotation.pdfFileId, undefined); assert.equal(json.quotation.items[0].images[0].imageFileId, picIds[0]);
-  assert.doesNotMatch(JSON.stringify(json), /test-password|mongodb:|refresh/i);
+  assert.doesNotMatch(JSON.stringify(json), /pass-\d|mongodb:|refresh/i);
   const pdf = await raw('GET', `/quotations/${q._id}/pdf`); assert.equal(pdf.status, 200); assert.equal(pdf.headers.get('content-type'), 'application/pdf'); assert.ok((await bytes(pdf)).equals(PDF('700')));
   assert.equal((await (await j('GET', '/quotations/' + q._id)).json()).pdfStatus, 'ok');
   r = await putPdf(q._id, PDF('changed')); assert.equal(r.status, 200); // a saved PDF is never replaced
@@ -264,4 +265,28 @@ test('old quotations with data-URL pictures: readable, editable, and the migrati
   const pic = (await store.get(g._id)).items[0].images[0]; assert.ok(pic.imageFileId); assert.equal(pic.dataUrl, undefined); assert.ok(drive.files.get(pic.imageFileId).data.equals(PNG_BYTES));
   assert.ok(!(await store.withDbPictures()).some((x) => x._id === g._id)); // resumable: nothing left to do for it
   assert.equal((await Q.uploadPictures(await store.get(g._id), { legacy: true, confirm: true })).moved, 0);
+});
+
+test('roles: a normal user can create, revise and restore but gets 403 on every delete; nothing is deleted; the admin can delete', async (t) => {
+  if (skip) return t.skip(skip);
+  drive.fail = false;
+  const u = (m, p, b) => fetch(base + p, { method: m, headers: { authorization: 'Bearer ' + userToken, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
+  const q = await (await u('POST', '/quotations', body({ refNumber: 'ROLE1', items: [{ qty: '1', unit: 'Nos', rate: '5', images: [PNG] }] }))).json();
+  assert.ok(q._id);
+  assert.equal((await putPdf(q._id, PDF('ROLE1'))).status, 200);
+  const rev = await u('PUT', '/quotations/' + q._id, body()); assert.equal(rev.status, 201); // user may make revisions
+  const mat = await (await u('POST', '/materials', { name: 'Role Rod' })).json(); assert.ok(mat._id); // and add materials
+  const fin = await (await u('POST', '/finishes', { name: 'Role Finish' })).json(); assert.ok(fin._id); // and finishes
+  assert.equal((await u('POST', '/quotations/restore-from-drive')).status, 200); // and restore from Drive
+  const files = Q.fileIds(await store.get(q._id));
+  for (const p of ['/quotations/' + q._id, '/materials/' + mat._id, '/finishes/' + fin._id]) {
+    const r = await u('DELETE', p); assert.equal(r.status, 403, p); assert.match((await r.json()).message, /Only the admin can delete/);
+  }
+  assert.ok(await store.get(q._id)); // still there
+  assert.ok(files.every((id) => !drive.files.get(id).trashed)); // its Drive files untouched
+  assert.ok((await (await u('GET', '/materials')).json()).some((m) => m._id === mat._id));
+  assert.ok((await (await u('GET', '/finishes')).json()).some((f) => f._id === fin._id));
+  // the admin can delete all three
+  for (const p of ['/quotations/' + q._id, '/materials/' + mat._id, '/finishes/' + fin._id]) assert.equal((await j('DELETE', p)).status, 200, p);
+  assert.equal(await store.get(q._id), null); assert.ok(files.every((id) => drive.files.get(id).trashed));
 });

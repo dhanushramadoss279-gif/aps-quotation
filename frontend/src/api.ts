@@ -39,11 +39,17 @@ const blob = async (path: string) => (await send('GET', path)).blob();
 const toDataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('Could not read a picture.')); r.readAsDataURL(b); });
 export interface Settings { company: Company; defaults: { notes: string; specification: string; gstPercent: string } }
 export type PdfStatus = 'ok' | 'pending';
-export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal: string; updatedAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string }
+/** "app": made in this app. "upload": an existing PDF added with "Add quotation" (no amount, not editable). */
+export type Source = 'app' | 'upload';
+export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source }
+export interface ListPage { total: number; rows: Row[]; nextCursor: string | null }
+/** The record of a quotation (no quotation data): what the view page needs. */
+export type QuotationMeta = Row & { pdfMessage?: string; pdfSize?: number };
+export interface UploadFields { refNumber: string; companyName: string; projectName: string }
 /** A picture as the server describes it; the content comes from /quotations/:id/images/:imageId. */
 export interface PicRef { id: string; mime: string }
 /** A saved quotation as the API returns it (pictures as references). */
-export type StoredQuotation = Omit<Quotation, 'items'> & { _id: string; items: (Omit<Item, 'images'> & { images: PicRef[] })[]; driveWarning?: string };
+export type StoredQuotation = Omit<Quotation, 'items'> & { _id: string; items: (Omit<Item, 'images'> & { images: PicRef[] })[]; source: Source; pdfStatus: PdfStatus; pdfMessage?: string; revisionOf?: string; baseNo?: string };
 export interface RestoreResult { found: number; restored: string[]; skipped: number; failed: { file: string; reason: string }[] }
 export interface Finish { _id: string; name: string }
 export interface Material { _id: string; name: string; grade?: string; workTitle?: string; unit?: string }
@@ -58,11 +64,15 @@ export const api = {
   removeFinish: (id: string) => req<{ ok: boolean }>('DELETE', `/finishes/${id}`),
   settings: () => req<Settings>('GET', '/settings'),
   saveSettings: (s: Settings) => req<Settings>('PUT', '/settings', s),
-  list: (q = '', limit = 50) => req<{ total: number; rows: Row[] }>('GET', `/quotations?limit=${limit}&q=${encodeURIComponent(q)}`),
-  get: (id: string) => req<StoredQuotation>('GET', `/quotations/${id}`),
+  /** One page: newest first, or with q in quotation-number order. Pass nextCursor for the following page. */
+  list: (q = '', limit = 50, cursor = '') => req<ListPage>('GET', `/quotations?limit=${limit}&q=${encodeURIComponent(q)}${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`),
+  /** The record only (from the database). */
+  get: (id: string) => req<QuotationMeta>('GET', `/quotations/${id}`),
+  /** The whole quotation (from its JSON copy in Google Drive), pictures as references. */
+  data: (id: string) => req<StoredQuotation>('GET', `/quotations/${id}/data`),
   /** The quotation with every picture loaded as a data URL (for the edit form and the PDF). */
   load: async (id: string): Promise<Quotation & { _id: string }> => {
-    const s = await api.get(id);
+    const s = await api.data(id);
     const items = await Promise.all(s.items.map(async (it) => ({ ...it, images: await Promise.all(it.images.map(async (p) => {
       try { return await toDataUrl(await blob(`/quotations/${id}/images/${encodeURIComponent(p.id)}`)); }
       catch (e: any) { throw new Error(`A picture of quotation ${s.refNumber} could not be loaded: ${e.message}`); }
@@ -76,6 +86,8 @@ export const api = {
   uploadPdf: (id: string, pdf: Blob, fileName: string) => { const fd = new FormData(); fd.append('pdf', pdf, fileName); return req<{ pdfStatus: PdfStatus }>('PUT', `/quotations/${id}/pdf`, fd); },
   /** The PDF stored in Google Drive. */
   pdf: (id: string) => blob(`/quotations/${id}/pdf`),
+  /** "Add quotation": an existing PDF with its number, company and project. */
+  addUploaded: (pdf: File, f: UploadFields) => { const fd = new FormData(); fd.append('refNumber', f.refNumber); fd.append('companyName', f.companyName); fd.append('projectName', f.projectName); fd.append('pdf', pdf, pdf.name); return req<QuotationMeta>('POST', '/quotations/upload', fd); },
   restoreFromDrive: () => req<RestoreResult>('POST', '/quotations/restore-from-drive'),
   remove: (id: string) => req<{ ok: boolean }>('DELETE', `/quotations/${id}`),
 };

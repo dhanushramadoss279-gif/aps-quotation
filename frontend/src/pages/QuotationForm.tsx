@@ -59,7 +59,7 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
         <Field label="Specification (optional)" className="sm:col-span-6"><textarea className="input" rows={2} value={it.specification} onChange={(e) => onChange({ specification: e.target.value })} />
           <button type="button" className="text-xs text-secondary underline mt-1" onClick={() => onChange({ specification: defaultSpec })}>Insert default text</button></Field>
         <div className="sm:col-span-6"><span className="label">Pictures / sketches (up to 3)</span><div className="flex flex-wrap gap-2 items-center">
-          {it.images.map((src, i) => <div key={i} className="relative"><img src={src} alt="" className="h-16 rounded border border-line" /><button className="absolute -top-2 -right-2 bg-white border border-line rounded-full p-0.5" aria-label="Remove picture" onClick={() => onChange({ images: it.images.filter((_, j) => j !== i) })}><X size={12} /></button></div>)}
+          {it.images.map((src, i) => <div key={i} className="relative"><img src={src} alt="" className="h-16 rounded border border-line bg-white" /><button className="absolute -top-2 -right-2 bg-panel border border-line rounded-full p-0.5" aria-label="Remove picture" onClick={() => onChange({ images: it.images.filter((_, j) => j !== i) })}><X size={12} /></button></div>)}
           {it.images.length < 3 && <><input ref={file} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={addImages} /><button className="btn btn-ghost btn-sm" onClick={() => file.current?.click()}><ImagePlus size={14} />Add picture</button></>}</div></div>
         <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-2"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} />
           {area && <button type="button" className="text-xs text-secondary underline mt-1 text-left" title={`Change to ${area.unit}`} onClick={() => onChange({ qty: area.qty, unit: area.unit })}>= {area.qty} {area.unit}</button>}</Field>
@@ -80,7 +80,7 @@ export default function QuotationForm() {
       try {
         const [s, m, fl] = await Promise.all([api.settings(), api.materials(), api.finishes()]); setSettings(s); setMaterials(m); setFinishes(fl);
         if (id) {
-          // Data from MongoDB, pictures through the image endpoint. Saving makes a new revision; this one stays as it is.
+          // Data from the quotation's JSON copy in Google Drive, pictures through the image endpoint. Saving makes a new revision; this one stays as it is.
           const [{ company, subtotal, gstAmount, grandTotal, _id, createdAt, updatedAt, pdfStatus, pdfMessage, revisionOf, baseNo, ...rest }, next] = await Promise.all([api.load(id), api.nextRevision(id)]);
           setRev({ source: rest.refNumber, baseNo: next.baseNo, next: next.refNumber });
           setF({ refNumber: rest.refNumber, date: rest.date, subject: rest.subject, customer: rest.customer, projectName: rest.projectName, projectAddress: rest.projectAddress, gstPercent: rest.gstPercent, notes: rest.notes, items: rest.items.map((i) => ({ ...blankItem(), ...i })) });
@@ -129,7 +129,6 @@ export default function QuotationForm() {
     const body = { ...f, items: f.items.map((i) => ({ ...i, amount: lineAmount(i.qty, i.rate, i.unit) })) };
     try { saved = id ? await api.saveRevision(id, body) : await api.create(body); }
     catch (e: any) { toast.err(e.message); setBusy(false); return; }
-    if (saved.driveWarning) toast.err(saved.driveWarning);
     // The PDF is built from what the server saved (its number, e.g. 400_1, and amounts) with the pictures from this form.
     const q: Quotation = { ...saved, items: saved.items.map((it, i) => ({ ...it, images: body.items[i]?.images ?? [] })) };
     let blob: Blob;
@@ -164,7 +163,7 @@ export default function QuotationForm() {
             <div className="flex justify-between border-t border-line pt-2 text-base font-bold text-primary"><dt>Grand total</dt><dd className="tabular-nums">₹ {inr(calc.grand)}</dd></div></dl>
           <p className="text-xs text-muted mt-2">{amountInWords(calc.grand)}</p></div></section>
     </div>
-    <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-line shadow-[0_-4px_12px_rgba(0,0,0,0.06)]"><div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex items-center gap-3">
+    <div className="fixed bottom-0 inset-x-0 z-30 bg-panel border-t border-line shadow-[0_-4px_12px_rgba(0,0,0,0.06)]"><div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex items-center gap-3">
       <div className="flex-1 min-w-0"><div className="text-[11px] uppercase tracking-wide text-muted">Grand total</div><div className="text-lg font-bold text-primary tabular-nums truncate">₹ {inr(calc.grand)}</div></div>
       {pending ? (<>
         <div className="flex items-center gap-2 text-sm text-amber-800 min-w-0"><CloudOff size={16} className="shrink-0" /><span className="truncate" title={pending.message}>Quotation {pending.refNumber} saved, PDF upload pending</span></div>
@@ -172,8 +171,8 @@ export default function QuotationForm() {
         <button className="btn btn-accent" disabled={busy} onClick={retry}>{busy ? <Loader2 className="animate-spin" size={16} /> : <RotateCcw size={16} />}Retry</button></>) : (<>
         <button className="btn btn-ghost" onClick={() => setPreview(true)}><Eye size={16} />Preview PDF</button>
         <button className="btn btn-accent" disabled={busy} onClick={save}>{busy ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}{rev ? `Save as new revision (${rev.next})` : 'Save'}</button></>)}</div></div>
-    {pending && <div className="fixed bottom-16 inset-x-0 z-30 px-3"><div className="max-w-6xl mx-auto card p-3 border-amber-300 bg-amber-50 text-amber-900 text-sm">The quotation is saved in the database. {pending.message}</div></div>}
+    {pending && <div className="fixed bottom-16 inset-x-0 z-30 px-3"><div className="max-w-6xl mx-auto card p-3 border-amber-300 bg-amber-50 text-amber-900 text-sm">The quotation is saved (with its data and pictures in Google Drive). {pending.message}</div></div>}
     {preview && <Modal wide title="PDF preview (unsaved)" onClose={() => setPreview(false)} footer={<button className="btn btn-ghost" onClick={() => setPreview(false)}>Close</button>}>
-      {pdf.error ? <p className="text-red-700 text-sm">{pdf.error}</p> : !pdf.url ? <div className="py-10 text-center"><Spinner /></div> : (<><iframe title="Preview" src={pdf.url} className="hidden md:block w-full h-[72vh] rounded border border-line" /><a className="md:hidden btn btn-primary" href={pdf.url} target="_blank" rel="noreferrer">Open PDF preview</a></>)}</Modal>}
+      {pdf.error ? <p className="text-red-700 text-sm">{pdf.error}</p> : !pdf.url ? <div className="py-10 text-center"><Spinner /></div> : (<><iframe title="Preview" src={pdf.url} className="hidden md:block w-full h-[72vh] rounded border border-line bg-white" /><a className="md:hidden btn btn-primary" href={pdf.url} target="_blank" rel="noreferrer">Open PDF preview</a></>)}</Modal>}
   </>);
 }

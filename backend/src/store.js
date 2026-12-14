@@ -23,15 +23,41 @@ const Finish = mongoose.model('Finish', new Schema({
 
 const Setting = mongoose.model('Setting', new Schema({ _id: String, company: Object, defaults: Object }, { ...base, collection: 'settings', minimize: false }));
 
-// Quotations keep the exact shape the API validated (strict: false), with ISO-string timestamps as before.
-// Drive fields: pdfFileId, jsonFileId, pdfStatus ("ok" | "pending"), pdfMessage, revisionOf (id of the edited quotation),
-// baseNo (e.g. "400" for 400_2); each picture is { id, mime, imageFileId } once in Drive, { id, mime, dataUrl } until then.
-// Old quotations may still hold pictures as plain data-URL strings; they are read as they are.
+// MongoDB keeps only what the list and the search need, plus the Google Drive file IDs. The quotation itself
+// (items, notes, company details), its PDF and its pictures live in Google Drive (Q-<no>.json, Q-<no>.pdf, pictures).
+//   refNumber, customer.name (the company), projectName, date, createdAt, updatedAt, grandTotal (app quotations),
+//   source ("app" | "upload"), revisionOf + baseNo (revisions), pdfStatus ("ok" | "pending"), pdfMessage,
+//   pdfFileId, jsonFileId, pictures [{ id, mime, fileId }], pdfSize (uploaded PDFs),
+//   seq (creation order, tie-break), sortKey (natural number order), refKey (lower-case number, for prefix search).
+// Quotations saved before this design may still hold their full data (items, notes, ...); they are read as they are.
 // The unique index on refNumber (the quotation number) is managed in ensureRefIndex(), not here.
 const quotationSchema = new Schema({ _id: { type: String, default: uuid } }, { ...base, collection: 'quotations', strict: false, minimize: false });
-quotationSchema.index({ createdAt: -1 });
+quotationSchema.index({ createdAt: -1, seq: -1 }, { name: 'newest_first' }); // normal list
+quotationSchema.index({ sortKey: 1, createdAt: 1, seq: 1 }, { name: 'natural_number' }); // search results
+quotationSchema.index({ refKey: 1 }, { name: 'number_prefix' }); // search by the start of the quotation number
 quotationSchema.index({ 'customer.name': 1 });
+quotationSchema.index({ projectName: 1 });
+quotationSchema.index({ seq: 1 }, { unique: true, partialFilterExpression: { seq: { $exists: true } }, name: 'seq_unique' });
 const Quotation = mongoose.model('Quotation', quotationSchema);
+// Counter for seq: one atomic increment per new quotation.
+const Counter = mongoose.model('Counter', new Schema({ _id: String, n: Number }, { ...base, collection: 'counters' }));
+const nextSeq = async () => (await Counter.findOneAndUpdate({ _id: 'quotations' }, { $inc: { n: 1 } }, { upsert: true, returnDocument: 'after' }).lean()).n;
+/** The derived fields every quotation record carries: sort and search keys and its place in the creation order. */
+const withKeys = async (doc) => ({ ...doc, sortKey: R.naturalKey(doc.refNumber), refKey: String(doc.refNumber).trim().toLowerCase(), seq: await nextSeq() });
+
+/**
+ * Gives records saved before these fields existed their keys and a place in the creation order (oldest first).
+ * Only adds fields; nothing is removed or changed.
+ */
+async function addMissingKeys() {
+  const todo = await Quotation.find({ $or: [{ seq: { $exists: false } }, { sortKey: { $exists: false } }, { refKey: { $exists: false } }, { source: { $exists: false } }] },
+    { refNumber: 1, seq: 1, items: 1 }).sort({ createdAt: 1, _id: 1 }).lean();
+  for (const d of todo) {
+    const set = { sortKey: R.naturalKey(d.refNumber), refKey: String(d.refNumber).trim().toLowerCase(), source: 'app' };
+    if (d.seq === undefined) set.seq = await nextSeq();
+    await Quotation.updateOne({ _id: d._id }, { $set: set });
+  }
+}
 
 const SETTINGS_ID = 'app';
 const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black matt paint', 'Galvanised'];
@@ -96,8 +122,9 @@ function connect({ seed: doSeed = true } = {}) {
       console.error('MongoDB connection failed: ' + redact(e.message));
       throw dbError('Could not connect to the database. Check MONGODB_URI and the Atlas Network Access list (details are in the server log).');
     }
-    await Promise.all([Material, Finish, Setting, Quotation].map((M) => M.init()));
+    await Promise.all([Material, Finish, Setting, Quotation, Counter].map((M) => M.init()));
     await ensureRefIndex();
+    await addMissingKeys();
     if (doSeed) await seed();
   })();
   ready.catch(() => { ready = null; mongoose.disconnect().catch(() => {}); }); // allow a retry on the next request
@@ -113,13 +140,36 @@ async function insert(data) {
   // Without the unique index (old duplicates in the database) the number is at least checked first.
   if (!refUnique && (await Quotation.exists({ refNumber: data.refNumber }))) throw taken(data.refNumber);
   const now = new Date().toISOString();
-  try { return (await Quotation.create({ pdfStatus: 'pending', ...data, _id: uuid(), createdAt: now, updatedAt: now })).toObject(); }
+  try { return (await Quotation.create(await withKeys({ pdfStatus: 'pending', source: 'app', ...data, _id: uuid(), createdAt: now, updatedAt: now }))).toObject(); }
   catch (e) { if (isDup(e)) throw taken(data.refNumber); throw e; }
 }
 
+// ---------- list: newest first, or (with a search term) natural number order; paged with a cursor
+const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, seq: 1, sortKey: 1 };
+const ORDER = {
+  newest: [['createdAt', -1], ['seq', -1]],
+  number: [['sortKey', 1], ['createdAt', 1], ['seq', 1]],
+};
+const encodeCursor = (mode, row) => Buffer.from(JSON.stringify({ m: mode, v: ORDER[mode].map(([f]) => row[f] ?? null) })).toString('base64url');
+function decodeCursor(mode, cursor) {
+  if (!cursor) return null;
+  try {
+    const c = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
+    // a cursor of the other order (for example the search was cleared) starts again at the first page
+    if (c.m !== mode || !Array.isArray(c.v) || c.v.length !== ORDER[mode].length || !c.v.every((x) => typeof x === 'string' || typeof x === 'number')) return null;
+    return c.v;
+  } catch { return null; }
+}
+/** Rows after the cursor in the given order: (a < x) or (a = x and b < y) or ... */
+function afterCursor(mode, v) {
+  return { $or: ORDER[mode].map(([field, dir], i) => ({ ...Object.fromEntries(ORDER[mode].slice(0, i).map(([f], k) => [f, v[k]])), [field]: { [dir < 0 ? '$lt' : '$gt']: v[i] } })) };
+}
+/** The search: the quotation number STARTS with the term (so "1" finds 1, 1_1, 10, 11 but not 2_1); company or project CONTAIN it. */
+const searchFilter = (q) => ({ $or: [{ refKey: { $regex: '^' + esc(q.toLowerCase()) } }, { 'customer.name': { $regex: esc(q), $options: 'i' } }, { projectName: { $regex: esc(q), $options: 'i' } }] });
+
 module.exports = {
-  models: { Material, Finish, Setting, Quotation },
-  connect, seed, isDup, nameKey, ensureRefIndex, refIndexUnique: () => refUnique,
+  models: { Material, Finish, Setting, Quotation, Counter },
+  connect, seed, isDup, nameKey, ensureRefIndex, addMissingKeys: async () => { await db(); return addMissingKeys(); }, refIndexUnique: () => refUnique,
   init: () => connect(),
   close: async () => { ready = null; await mongoose.disconnect(); },
 
@@ -155,11 +205,19 @@ module.exports = {
   },
 
   total: async () => { await db(); return Quotation.estimatedDocumentCount(); },
-  list: async (q, limit) => {
+  /**
+   * One page of the list. Without q: newest first (createdAt, then creation order). With q: natural number order
+   * (1, 1_1, 2, 10; an original before its revisions), then createdAt. nextCursor is null on the last page.
+   * The order is total (seq is unique), so paging never repeats or skips a row, also when new quotations are added.
+   */
+  list: async ({ q = '', limit = 50, cursor = '' } = {}) => {
     await db();
-    const filter = q ? { $or: ['refNumber', 'customer.name', 'projectName'].map((f) => ({ [f]: { $regex: esc(q), $options: 'i' } })) } : {};
-    const rows = await Quotation.find(filter, { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, updatedAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1 }).sort({ createdAt: -1 }).limit(limit).lean();
-    return rows;
+    const mode = q ? 'number' : 'newest';
+    const parts = [q ? searchFilter(q) : null, (() => { const v = decodeCursor(mode, cursor); return v ? afterCursor(mode, v) : null; })()].filter(Boolean);
+    const rows = await Quotation.find(parts.length ? { $and: parts } : {}, LIST_FIELDS).sort(Object.fromEntries(ORDER[mode])).limit(limit + 1).lean();
+    const more = rows.length > limit; const page = rows.slice(0, limit);
+    const nextCursor = more ? encodeCursor(mode, page[page.length - 1]) : null;
+    return { rows: page.map(({ seq, sortKey, ...r }) => r), nextCursor }; // eslint-disable-line no-unused-vars
   },
   get: async (id) => { if (!isId(id)) return null; await db(); return Quotation.findById(id).lean(); },
   /** Saves a new quotation. 409 when the number is already used. */
@@ -170,8 +228,9 @@ module.exports = {
    */
   createRevision: async (sourceId, data) => {
     if (!isId(sourceId)) return null; await db();
-    const src = await Quotation.findById(sourceId, { refNumber: 1, baseNo: 1 }).lean();
+    const src = await Quotation.findById(sourceId, { refNumber: 1, baseNo: 1, source: 1 }).lean();
     if (!src) return null;
+    if (src.source === 'upload') throw Object.assign(new Error('An uploaded PDF cannot be edited.'), { status: 400 });
     const baseNo = R.baseOf(src.refNumber);
     for (let attempt = 0; attempt < 8; attempt++) {
       const refNumber = await nextRevisionNo(baseNo);
@@ -183,18 +242,17 @@ module.exports = {
   /** The number the next revision of this quotation will get (shown on the edit page; the final number is fixed on save). */
   nextRevision: async (id) => {
     if (!isId(id)) return null; await db();
-    const src = await Quotation.findById(id, { refNumber: 1 }).lean();
+    const src = await Quotation.findById(id, { refNumber: 1, source: 1 }).lean();
     if (!src) return null;
+    if (src.source === 'upload') throw Object.assign(new Error('An uploaded PDF cannot be edited.'), { status: 400 });
     const baseNo = R.baseOf(src.refNumber);
     return { baseNo, refNumber: await nextRevisionNo(baseNo) };
   },
   /** Sets/unsets fields of a quotation (Drive file IDs, PDF status, picture entries). Returns the updated document. */
   patch: async (id, update, extraFilter = {}) => { await db(); return Quotation.findOneAndUpdate({ _id: id, ...extraFilter }, update, { returnDocument: 'after' }).lean(); },
   /** Inserts a quotation exactly as given (used by restore-from-drive). */
-  insertRaw: async (doc) => { await db(); try { return (await Quotation.create(doc)).toObject(); } catch (e) { if (isDup(e)) throw taken(doc.refNumber); throw e; } },
+  insertRaw: async (doc) => { await db(); try { return (await Quotation.create(await withKeys(doc))).toObject(); } catch (e) { if (isDup(e)) throw taken(doc.refNumber); throw e; } },
   exists: async (filter) => { await db(); return !!(await Quotation.exists(filter)); },
-  /** Every quotation that still has a picture stored in MongoDB (migration script). */
-  withDbPictures: async () => { await db(); return Quotation.find({ $or: [{ 'items.images': { $type: 'string' } }, { 'items.images.dataUrl': { $exists: true } }] }, { _id: 1 }).lean(); },
   remove: async (id) => { if (!isId(id)) return false; await db(); return (await Quotation.deleteOne({ _id: id })).deletedCount === 1; },
 
   isId,

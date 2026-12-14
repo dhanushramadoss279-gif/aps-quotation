@@ -7,6 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/server');
 const V = require('../src/validate');
+const Q = require('../src/quotations');
+const R = require('../src/revisions');
 const { lineAmount, totals } = require('../src/money');
 
 const good = () => ({ refNumber: 'VA096', date: '2026-11-30', customer: { name: 'X', address: '', mobile: '' }, gstPercent: '0', notes: '', items: [{ qty: '475', unit: 'kgs', rate: '160' }, { qty: '', unit: 'Ls', rate: '20000' }] });
@@ -129,8 +131,6 @@ test('auth unit: constant-time check returns the right role; tokens carry no pas
 });
 
 // ---------- revisions, pictures, PDF upload checks, Drive error hygiene (no database, no Drive)
-const R = require('../src/revisions');
-const Q = require('../src/quotations');
 const storage = require('../src/storage');
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
@@ -153,18 +153,40 @@ test('pictures: JPEG/PNG/WebP up to 2 MB, real content only', () => {
   const big = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(2 * 1024 * 1024)]).toString('base64');
   assert.throws(() => V.picture(big, 'p'), /max 2 MB/);
   const q = V.quotation({ ...good(), items: [{ qty: '1', unit: 'Nos', rate: '1', images: [PNG] }] }, null);
-  assert.match(q.items[0].images[0].id, /^[0-9a-f-]{36}$/); assert.equal(q.items[0].images[0].mime, 'image/png'); assert.equal(q.items[0].images[0].dataUrl, PNG);
+  assert.match(q.items[0].images[0].id, /^[0-9a-f-]{36}$/); assert.equal(q.items[0].images[0].mime, 'image/png');
+  assert.ok(q.items[0].images[0].bytes.equals(Buffer.from(PNG.split(',')[1], 'base64'))); assert.equal(q.items[0].images[0].dataUrl, undefined); // bytes for Drive, no data URL kept
 });
 
-test('API view hides Drive IDs and picture data; old data-URL pictures are still readable', () => {
-  const doc = { _id: 'x', refNumber: '1', pdfFileId: 'p', jsonFileId: 'j', items: [{ images: [PNG, { id: 'a', mime: 'image/png', imageFileId: 'f' }, { id: 'b', mime: 'image/png', dataUrl: PNG }] }] };
-  const v = Q.toApi(doc);
-  assert.equal(v.pdfFileId, undefined); assert.equal(v.jsonFileId, undefined); assert.equal(v.pdfStatus, 'pending');
-  assert.deepEqual(v.items[0].images, [{ id: 'L0-0', mime: 'image/png' }, { id: 'a', mime: 'image/png' }, { id: 'b', mime: 'image/png' }]);
-  assert.deepEqual(Q.findPicture(doc, 'L0-0').bytes.subarray(1, 4).toString(), 'PNG');
+test('API view of a record hides Drive IDs; pictures and files are found by id', () => {
+  const doc = { _id: 'x', refNumber: '1', customer: { name: 'C' }, pdfFileId: 'p', jsonFileId: 'j', seq: 3, sortKey: '011', refKey: '1', pictures: [{ id: 'a', mime: 'image/png', fileId: 'f' }] };
+  const v = Q.meta(doc);
+  for (const k of ['pdfFileId', 'jsonFileId', 'pictures', 'seq', 'sortKey', 'refKey']) assert.equal(v[k], undefined, k);
+  assert.equal(v.pdfStatus, 'pending'); assert.equal(v.source, 'app'); assert.deepEqual(v.customer, { name: 'C' });
   assert.equal(Q.findPicture(doc, 'a').fileId, 'f'); assert.equal(Q.findPicture(doc, 'zzz'), null);
-  const j = Q.jsonFor({ ...doc, pdfStatus: 'ok' });
-  assert.equal(j.quotation.pdfFileId, undefined); assert.equal(j.quotation.pdfStatus, undefined); assert.equal(j.quotation.items[0].images[1].imageFileId, 'f');
+  // a record saved before this design keeps its Drive pictures inside the items; they are found too
+  const old = { _id: 'y', items: [{ images: [{ id: 'b', mime: 'image/jpeg', imageFileId: 'g' }] }], pdfFileId: 'p2' };
+  assert.equal(Q.findPicture(old, 'b').fileId, 'g'); assert.deepEqual(Q.fileIds(old), ['p2', 'g']);
+  assert.deepEqual(Q.fileIds(doc), ['p', 'j', 'f']);
+  const j = Q.jsonFor({ ...doc, items: [{ qty: '1', images: [{ id: 'a', mime: 'image/png', imageFileId: 'f' }] }], pdfStatus: 'ok' });
+  assert.equal(j.quotation.pdfFileId, undefined); assert.equal(j.quotation.jsonFileId, undefined); assert.equal(j.quotation.pdfStatus, undefined); assert.equal(j.quotation.seq, undefined);
+  assert.equal(j.quotation.items[0].images[0].imageFileId, 'f');
+});
+
+test('natural number order: 1, 1_1, 2, 3, 10, 11 and 400, 400_1, 400_2, 400_10 (original before its revisions)', () => {
+  const order = (l) => [...l].sort((a, b) => (R.naturalKey(a) < R.naturalKey(b) ? -1 : R.naturalKey(a) > R.naturalKey(b) ? 1 : 0));
+  assert.deepEqual(order(['11', '10', '3', '2', '1_1', '1', '2_1']), ['1', '1_1', '2', '2_1', '3', '10', '11']);
+  assert.deepEqual(order(['400_10', '400_2', '400', '400_1']), ['400', '400_1', '400_2', '400_10']);
+  assert.deepEqual(order(['VA100', 'va96', 'VA096_1', 'AR101']), ['AR101', 'va96', 'VA096_1', 'VA100']); // case ignored, leading zeros ignored
+  assert.ok(R.naturalKey('99999999999999') > R.naturalKey('100')); // long numbers too
+});
+
+test('Add quotation fields: trimmed, required, limited', () => {
+  assert.deepEqual(Q.uploadFields({ refNumber: '  AR101 ', companyName: ' Soundarya decorators ', projectName: 'Mumbai project ' }), { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project' });
+  for (const b of [{ companyName: 'a', projectName: 'b' }, { refNumber: ' ', companyName: 'a', projectName: 'b' }, { refNumber: '1', projectName: 'b' }, { refNumber: '1', companyName: 'a' }, { refNumber: ['1'], companyName: 'a', projectName: 'b' }]) {
+    assert.throws(() => Q.uploadFields(b), V.ValidationError, JSON.stringify(b));
+  }
+  assert.throws(() => Q.uploadFields({ refNumber: 'x'.repeat(41), companyName: 'a', projectName: 'b' }), /too long/);
+  assert.throws(() => Q.uploadFields({ refNumber: '1', companyName: 'a'.repeat(201), projectName: 'b' }), /too long/);
 });
 
 test('Drive errors never carry tokens; missing settings give a clear 503', async () => {
@@ -192,6 +214,24 @@ test('PDF upload: only application/pdf with a %PDF header, max 10 MB (checked be
   assert.equal((await fetch(`${base}/api/quotations/${id}/pdf`, { method: 'PUT' })).status, 401); // behind the login
   for (const p of [`/api/quotations/${id}/pdf`, `/api/quotations/${id}/images/a`, `/api/quotations/${id}/next-revision`]) assert.equal((await fetch(base + p)).status, 401, p);
   assert.equal((await fetch(base + '/api/quotations/restore-from-drive', { method: 'POST' })).status, 401);
+  assert.equal((await fetch(base + `/api/quotations/${id}/data`)).status, 401);
+}));
+
+test('Add quotation upload: only application/pdf with a %PDF header, max 10 MB, all three fields (checked before the database)', async () => withServer(async (base) => {
+  const { token: userTok } = await (await login(base, 'staff', 'user-pass-456')).json(); // a normal user may add
+  const fields = { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project' };
+  const add = (blob, f = fields, tok = userTok) => { const fd = new FormData(); for (const [k, v] of Object.entries(f)) fd.append(k, v); if (blob) fd.append('pdf', blob, 'q.pdf'); return fetch(`${base}/api/quotations/upload`, { method: 'POST', headers: tok ? { authorization: 'Bearer ' + tok } : {}, body: fd }); };
+  const msg = async (r) => (await r.json()).message;
+  const pdf = (extra = '') => new Blob(['%PDF-1.4\n' + extra + '%%EOF'], { type: 'application/pdf' });
+  let r = await add(new Blob(['%PDF-1.4'], { type: 'text/plain' })); assert.equal(r.status, 400); assert.match(await msg(r), /application\/pdf/);
+  r = await add(new Blob(['<html>not a pdf'], { type: 'application/pdf' })); assert.equal(r.status, 400); assert.match(await msg(r), /%PDF/);
+  r = await add(new Blob([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(10 * 1024 * 1024)])], { type: 'application/pdf' })); assert.equal(r.status, 413); assert.match(await msg(r), /10 MB/);
+  r = await add(null); assert.equal(r.status, 400);
+  for (const k of Object.keys(fields)) { r = await add(pdf(), { ...fields, [k]: '   ' }); assert.equal(r.status, 400, k); assert.match(await msg(r), /required/); }
+  r = await add(pdf(), { ...fields, refNumber: 'x'.repeat(41) }); assert.equal(r.status, 400); assert.match(await msg(r), /too long/);
+  r = await add(pdf(), { ...fields, refNumber: 'x'.repeat(3000) }); assert.equal(r.status, 400); // over the multipart field limit
+  assert.equal((await add(pdf(), fields, '')).status, 401); // behind the login
+  r = await add(pdf()); assert.equal(r.status, 503); // valid: only now the (missing) database is needed
 }));
 
 test('public /privacy page: served by the SPA fallback without login (needs a frontend build)', async (t) => {

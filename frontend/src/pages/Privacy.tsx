@@ -1,7 +1,10 @@
+import { ThemeToggle } from '../lib/theme';
+
 /** Public privacy policy (no login, no API calls). */
 export default function Privacy() {
   return (
     <div className="min-h-screen bg-surface p-4 sm:p-8">
+      <div className="max-w-2xl mx-auto flex justify-end mb-2"><ThemeToggle showLabel className="btn btn-ghost btn-sm" /></div>
       <main className="card max-w-2xl mx-auto p-6 sm:p-8 space-y-4 text-sm leading-relaxed">
         <h1 className="text-2xl font-bold text-primary">Privacy Policy - APS Quotation</h1>
         <p>APS Quotation is a private internal tool used by APS Fabrication to prepare quotations. Only people with the password can use it.</p>

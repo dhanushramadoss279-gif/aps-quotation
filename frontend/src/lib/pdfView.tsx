@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { buildQuotationPdf, recompute } from './pdf';
 import type { Quotation } from './types';
-import { api } from '../api';
+import { api, type Row } from '../api';
 
 export function makePdf(q: Quotation) { return buildQuotationPdf(recompute(q)); }
 export const pdfFileName = (q: Pick<Quotation, 'refNumber'>) => `${q.refNumber.replace(/[^A-Za-z0-9._-]+/g, '-') || 'quotation'}.pdf`;
@@ -15,14 +15,18 @@ export function saveBlob(blob: Blob, name: string) {
 }
 /**
  * Opens a quotation's PDF in a new tab: the copy in Google Drive when it is there, otherwise one built from the saved data.
+ * An added PDF ("upload") exists only in Drive, so there is nothing to fall back to.
  * The tab is opened at once (inside the click) so pop-up blockers allow it, then pointed at the PDF.
  */
-export async function openPdf(id: string, pdfStatus?: 'ok' | 'pending'): Promise<string | null> {
+export async function openPdf(row: Pick<Row, '_id' | 'pdfStatus' | 'source'>): Promise<string | null> {
   const w = window.open('', '_blank');
   let note: string | null = null; let blob: Blob;
   try {
-    try { if (pdfStatus !== 'ok') throw new Error(''); blob = await api.pdf(id); }
-    catch (e: any) { if (e.message) note = `Google Drive copy not available (${e.message}); showing a PDF built from the saved data.`; blob = pdfBlob(await api.load(id)); }
+    if (row.source === 'upload') blob = await api.pdf(row._id);
+    else {
+      try { if (row.pdfStatus !== 'ok') throw new Error(''); blob = await api.pdf(row._id); }
+      catch (e: any) { if (e.message) note = `Google Drive copy not available (${e.message}); showing a PDF built from the saved data.`; blob = pdfBlob(await api.load(row._id)); }
+    }
   } catch (e) { w?.close(); throw e; }
   const url = URL.createObjectURL(blob);
   if (w) w.location.href = url; else window.location.href = url;

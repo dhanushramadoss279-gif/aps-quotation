@@ -23,7 +23,7 @@ USER_PASSWORD=<normal user password>
 * `ADMIN_*` / `USER_*`: two accounts. The **admin** can do everything; the **user** can do everything except delete (quotations with their Drive files, materials, finishes). Use two different usernames and long passwords. If any of the four is missing, or both usernames are the same, every login is refused. Changing any of them later logs every open browser out.
 * `backend/.env` is listed in `.gitignore` and must never be committed or shared. The server never prints the connection string or sends it to the browser.
 
-**Google Drive (PDFs, JSON copies, pictures).** The app uses your own Google account with the narrow permission *drive.file* (it can only see the files it created). Without these settings quotations are still saved, but the PDF stays "pending".
+**Google Drive (PDFs, JSON copies, pictures).** The app uses your own Google account with the narrow permission *drive.file* (it can only see the files it created). The quotations themselves live in Drive, so without these settings (or while Drive cannot be reached) quotations cannot be saved; the app says so clearly.
 
 1. In https://console.cloud.google.com create a project, then **APIs & Services > Library > Google Drive API > Enable**.
 2. **OAuth consent screen**: User type *External*, fill in the app name and your email, add the scope `.../auth/drive.file`, then **Publish app** (status *In production*). While it stays in *Testing*, Google expires the refresh token after 7 days.
@@ -37,10 +37,9 @@ GOOGLE_ACCOUNT_EMAIL=<the one Google account that stores the quotations>
 GOOGLE_DRIVE_FOLDER_ID=
 ```
 
-   **Account lock:** `GOOGLE_ACCOUNT_EMAIL` is required. Drive is used only when the account behind the refresh token is exactly this account (upper/lower case and spaces are ignored). The server checks it before its first Drive call; with any other account every Drive upload, read and delete is refused, and saved quotations stay "PDF pending".
+   **Account lock:** `GOOGLE_ACCOUNT_EMAIL` is required. Drive is used only when the account behind the refresh token is exactly this account (upper/lower case and spaces are ignored). The server checks it before its first Drive call; with any other account every Drive upload, read and delete is refused, so quotations cannot be saved until it is fixed.
 4. Stop the APS server (the next step uses port 4000), then run `cd backend; node scripts/get-drive-token.js`, open the printed link and allow access. The refresh token is printed only in the terminal: copy it into `GOOGLE_REFRESH_TOKEN`. If you sign in with a different account than `GOOGLE_ACCOUNT_EMAIL`, no token is printed (the access is revoked again): run the script again and choose the right account.
 5. Check it: `node scripts/test-storage.js` first checks the account (shown masked, e.g. `ab***@gmail.com`), then uploads, reads back, replaces and deletes a small test file and prints PASS or FAIL. Leave `GOOGLE_DRIVE_FOLDER_ID` empty: a folder **APS Quotations** is created once and used (the script prints its ID; a folder you made yourself in Drive cannot be used with drive.file).
-6. Old quotations keep their pictures inside MongoDB until you move them: `node scripts/move-images-to-drive.js --dry-run` (counts only), then `node scripts/move-images-to-drive.js`. It is resumable and removes a picture from MongoDB only after the upload to Drive is confirmed.
 
 The Google values are read only from the environment: they are never sent to the browser, written to Drive or logged.
 
@@ -58,24 +57,18 @@ cd ..\backend ; npm start          # http://localhost:4000
 
 Developer mode: `cd backend; npm run dev` and, in another window, `cd frontend; npm run dev` (http://localhost:5173).
 
-**Moving old data from the file version.** If you used the earlier version, your data is in `backend\data\db.json`. Copy it into MongoDB once:
-
-```powershell
-cd backend
-node scripts/migrate-json-to-mongo.js            # add --overwrite-settings to replace the company settings already in MongoDB
-```
-
-It is safe to run again: records already in MongoDB (same id, or a material/finish with the same name) are skipped.
-
 **Deploying on Render.** `render.yaml` builds the frontend and runs `node backend/src/server.js`. In the Render dashboard, open **Environment** and add `MONGODB_URI`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `USER_USERNAME`, `USER_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GOOGLE_ACCOUNT_EMAIL` and, if you set one, `GOOGLE_DRIVE_FOLDER_ID` (the values are never kept in the repository). In Atlas Network Access allow Render's outbound IP addresses (or 0.0.0.0/0 together with a strong database password).
 
 **Tests.** `cd backend; npm test`. Tests that need no database always run. The database tests run only when `TEST_MONGODB_URI` points to a **separate, disposable** database (they delete everything in it), e.g. `$env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test"; npm test`. Otherwise they are skipped. Google Drive is replaced by an in-memory stand-in in the tests; `node scripts/test-storage.js` is the live Drive check.
 
 **Quotations, revisions and Drive.**
-* Saving a quotation stores it in MongoDB first, then uploads its pictures (JPEG/PNG/WebP, max 2 MB each) to Drive. The browser then builds the PDF and uploads it; the server stores `Q-<number>.pdf` and `Q-<number>.json` in the Drive folder. You see **Saved to Drive**, or **Quotation saved, PDF upload pending** with a **Retry** button (also on the quotation page as **Upload to Drive**). A Drive problem never loses the quotation.
+* **Where the data is.** Google Drive holds each quotation: `Q-<number>.json` (all its data), `Q-<number>.pdf` and its pictures (JPEG/PNG/WebP, max 2 MB each). MongoDB keeps only what the list and the search need: number, company (customer) name, project name, date, creation time, revision link, PDF status, the total (quotations made in the app) and the Drive file IDs.
+* **Saving** reserves the number in MongoDB, then uploads the pictures and `Q-<number>.json` to Drive. If Drive fails, the uploaded files and the record are removed again and the app shows the reason: nothing half-saved remains. The browser then builds the PDF and uploads it: you see **Saved to Drive**, or **Quotation saved, PDF upload pending** with a **Retry** button (also on the quotation page as **Upload to Drive**).
+* **Add quotation** (All Quotations) adds an existing PDF from your computer (max 10 MB). As soon as you choose it, the browser reads its text (the file is not sent anywhere for this) and suggests the quotation number (after "Ref.No:"), the company (the first line under "To,") and the project (the first line under "PROJECT ADDRESS"). Check them and press **Save**. The PDF and a small `Q-<number>.json` go to Drive; the list shows it with an **Uploaded PDF** label and no amount. It can be opened and (by the admin) deleted, not edited. Scanned PDFs without text: type the details yourself.
+* **List and search.** All Quotations shows the newest first. With a search term (start of the quotation number, or part of the company or project name) the results are in number order: 1, 1_1, 2, 3, 10, 11 and 400, 400_1, 400_2, 400_10. **Load more** pages through long lists without repeats or gaps.
 * **Edit** never changes the quotation you opened: **Save as new revision (400_1)** creates a new quotation with its own number, PDF, JSON and picture copies. Editing 400 again gives 400_2; editing 400_1 gives the next free number of 400. Quotation numbers are unique.
-* **Delete** moves the quotation's Drive files to the Drive trash (recoverable for 30 days), then deletes it from MongoDB. If Drive cannot be reached, nothing is deleted.
-* **All Quotations > Restore from Drive** re-creates quotations that are missing in MongoDB from the JSON copies in Drive.
+* **Delete** (admin only) moves every Drive file of the quotation (PDF, JSON copy, pictures) to the Drive trash (recoverable for 30 days), then deletes its MongoDB record. A file already gone from Drive counts as deleted; if Drive cannot be reached, nothing is deleted. Other revisions are separate quotations and stay.
+* **All Quotations > Restore from Drive** re-creates quotations (also added PDFs) that are missing in MongoDB from the JSON copies in Drive.
 
 ## 2. The PDF
 

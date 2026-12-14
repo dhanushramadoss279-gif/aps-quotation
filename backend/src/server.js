@@ -20,14 +20,20 @@ const getSettings = () => store.getSettings();
 
 // PDF upload: kept in memory, one file in the field "pdf", at most 10 MB, must be application/pdf starting with %PDF-.
 const PDF_MAX = 10 * 1024 * 1024;
-const pdfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: PDF_MAX, files: 1, fields: 5, parts: 6 },
+const pdfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: PDF_MAX, files: 1, fields: 5, parts: 6, fieldSize: 2048 },
   fileFilter: (_req, file, cb) => cb(file.mimetype === 'application/pdf' ? null : err(400, 'Only a PDF file (application/pdf) can be uploaded.'), file.mimetype === 'application/pdf') }).single('pdf');
 const receivePdf = (req, res, next) => pdfUpload(req, res, (e) => {
   if (!e) return next();
   if (e.code === 'LIMIT_FILE_SIZE') return next(err(413, 'The PDF is too large (max 10 MB).'));
-  if (e instanceof multer.MulterError) return next(err(400, 'Upload one PDF in the field "pdf".'));
+  if (e instanceof multer.MulterError) return next(err(400, 'Upload one PDF in the field "pdf" (and at most the three text fields).'));
   next(e);
 });
+/** The uploaded PDF from receivePdf, checked: present and really a PDF. */
+const pdfFile = (req) => {
+  if (!req.file) throw err(400, 'Upload one PDF in the field "pdf".');
+  if (!isPdf(req.file.buffer)) throw err(400, 'This is not a PDF file (it does not start with %PDF).');
+  return req.file.buffer;
+};
 const isPdf = (buf) => Buffer.isBuffer(buf) && buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
 const idParam = (req) => { const id = String(req.params.id); if (!store.isId(id)) throw notFound(); return id; };
 /** Sends a Drive file to the browser; a Drive failure answers 502/503 with a clear message instead of a broken download. */
@@ -103,46 +109,56 @@ function createApp() {
     res.json(await store.saveSettings({ company, defaults: defaultsDoc }));
   }));
 
+  // Without q: newest first. With q (number, company or project): natural number order. Next page: ?cursor=<nextCursor>.
   app.get('/api/quotations', wrap(async (req, res) => {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const q = String(req.query.q ?? '').trim().slice(0, 60);
-    const [total, rows] = await Promise.all([store.total(), store.list(q, limit)]);
-    res.json({ total, rows: rows.map(Q.rowToApi) });
+    const cursor = String(req.query.cursor ?? '').slice(0, 500);
+    const [total, page] = await Promise.all([store.total(), store.list({ q, limit, cursor })]);
+    res.json({ total, rows: page.rows.map(Q.rowToApi), nextCursor: page.nextCursor });
+  }));
+  // "Add quotation": an existing PDF with its number, company and project. Any logged-in user may add one.
+  app.post('/api/quotations/upload', writeLimit, receivePdf, wrap(async (req, res) => {
+    const pdf = pdfFile(req);
+    res.status(201).json(await Q.addUploaded(Q.uploadFields(req.body), pdf));
   }));
   // Rebuilds quotations that are missing in MongoDB from the Q-*.json copies in Google Drive.
   app.post('/api/quotations/restore-from-drive', writeLimit, wrap(async (_req, res) => res.json(await Q.restoreFromDrive())));
+  // The record (number, company, project, PDF status, revision link): from MongoDB only.
   app.get('/api/quotations/:id', wrap(async (req, res) => {
     const doc = await store.get(req.params.id);
     if (!doc) throw notFound();
-    res.json(Q.toApi(doc));
+    res.json(Q.meta(doc));
+  }));
+  // The whole quotation (items, notes, ...) for the edit form and a PDF built in the browser: from Q-<no>.json in Drive.
+  app.get('/api/quotations/:id/data', wrap(async (req, res) => {
+    const doc = await store.get(idParam(req));
+    if (!doc) throw notFound();
+    res.json(await Q.loadQuotation(doc));
   }));
   app.get('/api/quotations/:id/next-revision', wrap(async (req, res) => {
     const next = await store.nextRevision(req.params.id);
     if (!next) throw notFound();
     res.json(next);
   }));
-  // New quotation: MongoDB first, then the pictures to Drive. A Drive problem only adds "driveWarning".
+  // New quotation: the record in MongoDB, the pictures and Q-<no>.json in Drive. If Drive fails, nothing is saved.
   app.post('/api/quotations', writeLimit, wrap(async (req, res) => {
     const data = V.quotation(req.body, null); // validate first (no DB needed)
     data.company = (await getSettings()).company;
-    const { doc, warning } = await Q.uploadPictures(await store.create(data));
-    res.status(201).json({ ...Q.toApi(doc), ...(warning && { driveWarning: warning }) });
+    res.status(201).json(await Q.saveQuotation(data));
   }));
   // Editing never changes a saved quotation: it saves a NEW quotation <base>_<n> with its own pictures, PDF and JSON.
   app.put('/api/quotations/:id', writeLimit, wrap(async (req, res) => {
     const id = idParam(req);
     const data = V.quotation({ ...(req.body ?? {}), refNumber: 'revision' }, null); // the number is given by the server
     data.company = (await getSettings()).company;
-    const created = await store.createRevision(id, data);
+    const created = await Q.saveQuotation(data, { revisionOf: id });
     if (!created) throw notFound();
-    const { doc, warning } = await Q.uploadPictures(created);
-    res.status(201).json({ ...Q.toApi(doc), ...(warning && { driveWarning: warning }) });
+    res.status(201).json(created);
   }));
   // The PDF generated in the browser, stored in Drive with the JSON copy next to it.
   app.put('/api/quotations/:id/pdf', writeLimit, wrap(async (req, _res, next) => { idParam(req); next(); }), receivePdf, wrap(async (req, res) => {
-    if (!req.file) throw err(400, 'Upload one PDF in the field "pdf".');
-    if (!isPdf(req.file.buffer)) throw err(400, 'This is not a PDF file (it does not start with %PDF).');
-    const r = await Q.savePdf(req.params.id, req.file.buffer);
+    const r = await Q.savePdf(req.params.id, pdfFile(req));
     if (!r.ok) return res.status(503).json({ message: r.message, pdfStatus: 'pending' });
     res.json({ pdfStatus: 'ok', refNumber: r.doc.refNumber });
   }));
@@ -164,11 +180,10 @@ function createApp() {
     const doc = await store.get(idParam(req));
     const pic = doc && Q.findPicture(doc, String(req.params.imageId));
     if (!pic) throw err(404, 'Picture not found.');
-    const headers = { 'Content-Type': pic.mime, 'Cache-Control': 'private, max-age=86400' }; // a picture id never changes content
-    if (pic.bytes) return res.set(headers).send(pic.bytes);
-    await sendDriveFile(res, pic.fileId, headers);
+    await sendDriveFile(res, pic.fileId, { 'Content-Type': pic.mime, 'Cache-Control': 'private, max-age=86400' }); // a picture id never changes content
   }));
-  // Deletes the Drive files first (to the Drive trash), then the quotation; if Drive fails nothing is deleted.
+  // Deletes every Drive file of the quotation first (PDF, JSON copy, pictures; to the Drive trash), then its record.
+  // If Drive cannot be reached nothing is deleted. Other revisions are separate quotations and stay.
   app.delete('/api/quotations/:id', adminOnly, writeLimit, wrap(async (req, res) => {
     const doc = await store.get(idParam(req));
     if (!doc) throw notFound();

@@ -33,8 +33,8 @@ function picture(v, label) {
 }
 const num = (v, label) => { const t = String(v ?? '').trim(); if (t !== '' && !/^\d+(\.\d+)?$/.test(t)) throw new ValidationError(`${label} must be a positive number.`); return t; };
 
-/** A new picture as stored in MongoDB until it is uploaded to Drive: { id, mime, dataUrl }. */
-const newPicture = (v, label) => ({ id: crypto.randomUUID(), mime: picture(v, label).mime, dataUrl: v });
+/** A new picture from the browser (a data URL), checked and turned into bytes for the upload to Drive: { id, mime, bytes }. */
+const newPicture = (v, label) => ({ id: crypto.randomUUID(), ...picture(v, label) });
 
 const DEFAULT_GST_NO = require('./defaults').company().gstNo;
 function company(c = {}) {

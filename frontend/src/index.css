@@ -1,18 +1,43 @@
 @import "tailwindcss";
+/* Dark mode: class "dark" on <html> (set by /theme-init.js before the first paint, then by the theme toggle). */
+@custom-variant dark (&:where(.dark, .dark *));
 @theme {
-  --color-primary: #14243a; --color-secondary: #315b83; --color-accent: #f59e0b; --color-gold: #ffd966;
-  --color-surface: #f5f7fa; --color-ink: #202b3c; --color-muted: #6b7788; --color-line: #dde3ea;
+  --color-primary: #14243a;      /* headings and strong text */
+  --color-brand: #14243a;        /* header and primary buttons (solid background) */
+  --color-brand-hover: #315b83;
+  --color-on-gold: #14243a;      /* text on gold, same in both modes */
+  --color-secondary: #315b83;    /* links, accents */
+  --color-accent: #f59e0b; --color-gold: #ffd966;
+  --color-surface: #f5f7fa;      /* page background */
+  --color-panel: #ffffff;        /* cards, modals, toasts, bars */
+  --color-field: #ffffff;        /* inputs */
+  --color-ink: #202b3c; --color-muted: #6b7788; --color-line: #dde3ea;
 }
+/* Dark theme: navy/charcoal surfaces, light text (WCAG AA or better on every surface), visible borders.
+   The status tints used for messages and badges (red, amber, emerald) get dark versions too. */
+.dark {
+  color-scheme: dark;
+  --color-primary: #e6eef8;
+  --color-brand: #1d3a5f; --color-brand-hover: #2a5384;
+  --color-secondary: #8ab4e0;
+  --color-surface: #0d1522; --color-panel: #162131; --color-field: #0f1a29;
+  --color-ink: #e2e8f0; --color-muted: #a3b1c4; --color-line: #506683;
+  --color-red-50: #3b1219; --color-red-200: #7f2a33; --color-red-300: #9b3640; --color-red-700: #fca5a5; --color-red-800: #fecaca;
+  --color-amber-50: #33260a; --color-amber-200: #7a5a14; --color-amber-300: #8f6a18; --color-amber-800: #fcd34d; --color-amber-900: #fde68a;
+  --color-emerald-50: #0b2e22; --color-emerald-200: #1f6b4f; --color-emerald-300: #26805e; --color-emerald-800: #6ee7b7;
+}
+:root { color-scheme: light; }
 html, body, #root { min-height: 100%; }
 body { background: var(--color-surface); color: var(--color-ink); font-family: "Inter","Segoe UI",system-ui,sans-serif; overflow-x: hidden; }
 @layer components {
-  .card { @apply bg-white border border-line rounded-xl shadow-sm; }
+  .card { @apply bg-panel border border-line rounded-xl shadow-sm; }
   .btn { @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
-  .btn-primary { @apply bg-primary text-white hover:bg-secondary; }
-  .btn-accent { @apply bg-gold text-primary hover:brightness-95; }
-  .btn-ghost { @apply bg-white border border-line hover:bg-surface; }
-  .btn-danger { @apply bg-white border border-red-200 text-red-700 hover:bg-red-50; }
+  .btn-primary { @apply bg-brand text-white hover:bg-brand-hover; }
+  .btn-accent { @apply bg-gold text-on-gold hover:brightness-95; }
+  .btn-ghost { @apply bg-panel border border-line hover:bg-surface; }
+  .btn-danger { @apply bg-panel border border-red-200 text-red-700 hover:bg-red-50; }
   .btn-sm { @apply px-2.5 py-1.5 text-xs; }
-  .input { @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-sm focus:outline-none focus:border-secondary focus:ring-2 focus:ring-secondary/20; }
+  .input { @apply w-full rounded-lg border border-line bg-field text-ink px-3 py-2 text-sm focus:outline-none focus:border-secondary focus:ring-2 focus:ring-secondary/30; }
+  .input::placeholder { color: var(--color-muted); opacity: 0.85; }
   .label { @apply block text-xs font-semibold text-muted mb-1 uppercase tracking-wide; }
 }

@@ -9,15 +9,15 @@ export function Toasts({ children }: { children: ReactNode }) {
   const push = useCallback((kind: T['kind'], text: string) => { const id = Date.now() + Math.random(); setList((l) => [...l, { id, kind, text }]); setTimeout(() => setList((l) => l.filter((x) => x.id !== id)), kind === 'err' ? 8000 : 4000); }, []);
   return (<Ctx.Provider value={push}>{children}
     <div className="fixed z-[100] top-3 right-3 left-3 sm:left-auto sm:w-96 space-y-2" aria-live="polite">{list.map((t) => (
-      <div key={t.id} className={`bg-white border rounded-lg shadow-lg p-3 flex gap-2 text-sm ${t.kind === 'ok' ? 'border-emerald-300 text-emerald-800' : 'border-red-300 text-red-800'}`}>
+      <div key={t.id} className={`bg-panel border rounded-lg shadow-lg p-3 flex gap-2 text-sm ${t.kind === 'ok' ? 'border-emerald-300 text-emerald-800' : 'border-red-300 text-red-800'}`}>
         {t.kind === 'ok' ? <CheckCircle2 size={18} /> : <XCircle size={18} />}<span className="flex-1 break-words">{t.text}</span><button onClick={() => setList((l) => l.filter((x) => x.id !== t.id))} aria-label="Dismiss"><X size={14} /></button></div>))}</div></Ctx.Provider>);
 }
 export const Spinner = () => <Loader2 className="animate-spin" size={16} />;
 export const Loading = () => <div className="flex justify-center items-center gap-2 py-16 text-muted text-sm"><Spinner />Loading...</div>;
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   useEffect(() => { const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); document.addEventListener('keydown', h); document.body.style.overflow = 'hidden'; return () => { document.removeEventListener('keydown', h); document.body.style.overflow = ''; }; }, [onClose]);
-  return (<div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-primary/50 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-    <div role="dialog" aria-modal="true" className={`bg-white w-full rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[94vh] flex flex-col ${wide ? 'sm:max-w-5xl' : 'sm:max-w-md'}`}>
+  return (<div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-brand/50 dark:bg-black/70 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div role="dialog" aria-modal="true" className={`bg-panel w-full rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[94vh] flex flex-col ${wide ? 'sm:max-w-5xl' : 'sm:max-w-md'}`}>
       <div className="flex items-center justify-between px-5 py-3 border-b border-line"><h2 className="font-semibold text-primary">{title}</h2><button onClick={onClose} aria-label="Close" className="p-1 rounded hover:bg-surface"><X size={18} /></button></div>
       <div className="p-4 overflow-y-auto flex-1">{children}</div>{footer && <div className="px-5 py-3 border-t border-line bg-surface rounded-b-2xl flex justify-end gap-2 flex-wrap">{footer}</div>}</div></div>);
 }

@@ -13,4 +13,12 @@ function nextNumber(base, existingNumbers) {
   for (const no of existingNumbers) { const m = re.exec(String(no)); if (m && m[2]) max = Math.max(max, parseInt(m[2], 10)); }
   return `${base}_${max + 1}`;
 }
-module.exports = { baseOf, nextNumber, familyRegex };
+/**
+ * A key whose plain (binary) string order is the natural, number-aware order of quotation numbers:
+ * 1, 1_1, 2, 3, 10, 11 and 400, 400_1, 400_2, 400_10. Every run of digits becomes its length (2 digits) followed by
+ * the digits without leading zeros, so a longer number always sorts after a shorter one; letters are compared
+ * without case. An original always comes before its revisions, because its key is a prefix of theirs.
+ */
+const naturalKey = (no) => String(no).trim().toLowerCase()
+  .replace(/\d+/g, (d) => { const n = d.replace(/^0+/, '') || '0'; return String(n.length).padStart(2, '0') + n; });
+module.exports = { baseOf, nextNumber, familyRegex, naturalKey };

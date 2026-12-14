@@ -6,14 +6,37 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const { rateLimit } = require('express-rate-limit');
+const multer = require('multer');
 const store = require('./store');
 const auth = require('./auth');
 const V = require('./validate');
+const Q = require('./quotations');
+const storage = require('./storage');
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const notFound = () => err(404, 'Quotation not found.');
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const getSettings = () => store.getSettings();
+
+// PDF upload: kept in memory, one file in the field "pdf", at most 10 MB, must be application/pdf starting with %PDF-.
+const PDF_MAX = 10 * 1024 * 1024;
+const pdfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: PDF_MAX, files: 1, fields: 5, parts: 6 },
+  fileFilter: (_req, file, cb) => cb(file.mimetype === 'application/pdf' ? null : err(400, 'Only a PDF file (application/pdf) can be uploaded.'), file.mimetype === 'application/pdf') }).single('pdf');
+const receivePdf = (req, res, next) => pdfUpload(req, res, (e) => {
+  if (!e) return next();
+  if (e.code === 'LIMIT_FILE_SIZE') return next(err(413, 'The PDF is too large (max 10 MB).'));
+  if (e instanceof multer.MulterError) return next(err(400, 'Upload one PDF in the field "pdf".'));
+  next(e);
+});
+const isPdf = (buf) => Buffer.isBuffer(buf) && buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
+const idParam = (req) => { const id = String(req.params.id); if (!store.isId(id)) throw notFound(); return id; };
+/** Sends a Drive file to the browser; a Drive failure answers 502/503 with a clear message instead of a broken download. */
+async function sendDriveFile(res, fileId, headers) {
+  const stream = await storage.get(fileId);
+  res.set(headers);
+  stream.on('error', (e) => { console.error('Google Drive download stopped: ' + String(e && e.message).slice(0, 200)); res.destroy(); });
+  stream.pipe(res);
+}
 
 function createApp() {
   const app = express();
@@ -21,7 +44,7 @@ function createApp() {
   app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], imgSrc: ["'self'", 'data:', 'blob:'], styleSrc: ["'self'", "'unsafe-inline'"], frameSrc: ["'self'", 'blob:'], objectSrc: ["'self'", 'blob:'], frameAncestors: ["'self'"], connectSrc: ["'self'"] } } }));
   const origins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
   app.use(cors({ origin: origins.length ? origins : false })); // same-origin by default; list dev origins in CORS_ORIGIN
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '20mb' })); // up to 60 items x 3 pictures; pictures are checked one by one (max 2 MB)
   app.use('/api', rateLimit({ windowMs: 60_000, limit: 240, standardHeaders: true, legacyHeaders: false }));
   const writeLimit = rateLimit({ windowMs: 60_000, limit: 40, standardHeaders: true, legacyHeaders: false, message: { message: 'Too many changes; please wait a minute.' } });
   // Brute-force guard: at most 10 login attempts per 15 minutes per IP.
@@ -77,28 +100,73 @@ function createApp() {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const q = String(req.query.q ?? '').trim().slice(0, 60);
     const [total, rows] = await Promise.all([store.total(), store.list(q, limit)]);
-    res.json({ total, rows });
+    res.json({ total, rows: rows.map(Q.rowToApi) });
   }));
+  // Rebuilds quotations that are missing in MongoDB from the Q-*.json copies in Google Drive.
+  app.post('/api/quotations/restore-from-drive', writeLimit, wrap(async (_req, res) => res.json(await Q.restoreFromDrive())));
   app.get('/api/quotations/:id', wrap(async (req, res) => {
     const doc = await store.get(req.params.id);
     if (!doc) throw notFound();
-    res.json(doc);
+    res.json(Q.toApi(doc));
   }));
+  app.get('/api/quotations/:id/next-revision', wrap(async (req, res) => {
+    const next = await store.nextRevision(req.params.id);
+    if (!next) throw notFound();
+    res.json(next);
+  }));
+  // New quotation: MongoDB first, then the pictures to Drive. A Drive problem only adds "driveWarning".
   app.post('/api/quotations', writeLimit, wrap(async (req, res) => {
     const data = V.quotation(req.body, null); // validate first (no DB needed)
     data.company = (await getSettings()).company;
-    res.status(201).json(await store.create(data));
+    const { doc, warning } = await Q.uploadPictures(await store.create(data));
+    res.status(201).json({ ...Q.toApi(doc), ...(warning && { driveWarning: warning }) });
   }));
+  // Editing never changes a saved quotation: it saves a NEW quotation <base>_<n> with its own pictures, PDF and JSON.
   app.put('/api/quotations/:id', writeLimit, wrap(async (req, res) => {
-    const data = V.quotation(req.body, null);
-    if (!store.isId(req.params.id)) throw notFound();
+    const id = idParam(req);
+    const data = V.quotation({ ...(req.body ?? {}), refNumber: 'revision' }, null); // the number is given by the server
     data.company = (await getSettings()).company;
-    const doc = await store.update(req.params.id, data);
-    if (!doc) throw notFound();
-    res.json(doc);
+    const created = await store.createRevision(id, data);
+    if (!created) throw notFound();
+    const { doc, warning } = await Q.uploadPictures(created);
+    res.status(201).json({ ...Q.toApi(doc), ...(warning && { driveWarning: warning }) });
   }));
+  // The PDF generated in the browser, stored in Drive with the JSON copy next to it.
+  app.put('/api/quotations/:id/pdf', writeLimit, wrap(async (req, _res, next) => { idParam(req); next(); }), receivePdf, wrap(async (req, res) => {
+    if (!req.file) throw err(400, 'Upload one PDF in the field "pdf".');
+    if (!isPdf(req.file.buffer)) throw err(400, 'This is not a PDF file (it does not start with %PDF).');
+    const r = await Q.savePdf(req.params.id, req.file.buffer);
+    if (!r.ok) return res.status(503).json({ message: r.message, pdfStatus: 'pending' });
+    res.json({ pdfStatus: 'ok', refNumber: r.doc.refNumber });
+  }));
+  app.get('/api/quotations/:id/pdf', wrap(async (req, res) => {
+    const doc = await store.get(idParam(req));
+    if (!doc) throw notFound();
+    if (!doc.pdfFileId || doc.pdfStatus !== 'ok') throw err(404, 'The PDF of this quotation is not in Google Drive yet.');
+    try {
+      await sendDriveFile(res, doc.pdfFileId, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${Q.pdfName(doc.refNumber)}"`, 'Cache-Control': 'private, no-store' });
+    } catch (e) {
+      if (storage.isNotFound(e)) { // removed by hand in Drive: let the app upload it again
+        await store.patch(doc._id, { $set: { pdfStatus: 'pending', pdfMessage: 'The PDF was missing in Google Drive. Upload it again.' } });
+        throw err(404, 'The PDF is missing in Google Drive. Open the quotation and upload it again.');
+      }
+      throw e;
+    }
+  }));
+  app.get('/api/quotations/:id/images/:imageId', wrap(async (req, res) => {
+    const doc = await store.get(idParam(req));
+    const pic = doc && Q.findPicture(doc, String(req.params.imageId));
+    if (!pic) throw err(404, 'Picture not found.');
+    const headers = { 'Content-Type': pic.mime, 'Cache-Control': 'private, max-age=86400' }; // a picture id never changes content
+    if (pic.bytes) return res.set(headers).send(pic.bytes);
+    await sendDriveFile(res, pic.fileId, headers);
+  }));
+  // Deletes the Drive files first (to the Drive trash), then the quotation; if Drive fails nothing is deleted.
   app.delete('/api/quotations/:id', writeLimit, wrap(async (req, res) => {
-    if (!(await store.remove(req.params.id))) throw notFound();
+    const doc = await store.get(idParam(req));
+    if (!doc) throw notFound();
+    await Q.removeFiles(doc);
+    if (!(await store.remove(doc._id))) throw notFound();
     res.json({ ok: true });
   }));
   app.use('/api', (_q, _r, next) => next(err(404, 'Not found.')));

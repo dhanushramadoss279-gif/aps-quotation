@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const { lineAmount, totals } = require('./money');
 class ValidationError extends Error { constructor(msg) { super(msg); this.status = 400; } }
 
@@ -14,7 +15,26 @@ const img = (v, label, max = 700_000) => {
   if (v.length > max) throw new ValidationError(`${label} is too large.`);
   return v;
 };
+// Quotation pictures: JPEG, PNG or WebP, at most 2 MB each. The bytes must really be that kind of picture.
+const PICTURE_MAX = 2 * 1024 * 1024;
+const PICTURE_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
+const magicOk = (mime, b) => (mime === 'image/png' ? b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  : mime === 'image/jpeg' ? b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
+    : b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP');
+/** Checks a picture data URL and returns { mime, bytes }. */
+function picture(v, label) {
+  const m = typeof v === 'string' ? /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(v) : null;
+  if (!m) throw new ValidationError(`${label} must be a JPEG, PNG or WebP picture.`);
+  if (m[2].length > Math.ceil(PICTURE_MAX / 3) * 4) throw new ValidationError(`${label} is too large (max 2 MB).`);
+  const bytes = Buffer.from(m[2], 'base64');
+  if (bytes.length > PICTURE_MAX) throw new ValidationError(`${label} is too large (max 2 MB).`);
+  if (!magicOk(m[1], bytes)) throw new ValidationError(`${label} is not a valid ${m[1].slice(6).toUpperCase()} picture.`);
+  return { mime: m[1], bytes };
+}
 const num = (v, label) => { const t = String(v ?? '').trim(); if (t !== '' && !/^\d+(\.\d+)?$/.test(t)) throw new ValidationError(`${label} must be a positive number.`); return t; };
+
+/** A new picture as stored in MongoDB until it is uploaded to Drive: { id, mime, dataUrl }. */
+const newPicture = (v, label) => ({ id: crypto.randomUUID(), mime: picture(v, label).mime, dataUrl: v });
 
 function company(c = {}) {
   return {
@@ -40,7 +60,7 @@ function quotation(b, companySnapshot) {
       thickness: str(it.thickness, 80, `Item ${n} thickness`), size: str(it.size, 120, `Item ${n} size`), finish: str(it.finish, 120, `Item ${n} finish`),
       description: str(it.description, 3000, `Item ${n} description`), materialsHeading: it.materialsHeading !== false, specHeading: it.specHeading !== false,
       listStyle: ['number', 'alpha', 'none'].includes(it.listStyle) ? it.listStyle : 'number', specification: str(it.specification, 3000, `Item ${n} specification`),
-      images: images.map((x, k) => img(x, `Item ${n} image ${k + 1}`)), qty: num(it.qty, `Item ${n} quantity`), unit: str(it.unit, 20, `Item ${n} unit`), rate: num(it.rate, `Item ${n} rate`),
+      images: images.map((x, k) => newPicture(x, `Item ${n} picture ${k + 1}`)), qty: num(it.qty, `Item ${n} quantity`), unit: str(it.unit, 20, `Item ${n} unit`), rate: num(it.rate, `Item ${n} rate`),
     };
     out.amount = lineAmount(out.qty, out.rate, out.unit);
     if (out.amount === null) throw new ValidationError(`Item ${n}: quantity or rate is invalid.`);
@@ -56,4 +76,4 @@ function quotation(b, companySnapshot) {
     items, gstPercent, notes: str(b.notes, 4000, 'Notes'), company: companySnapshot, ...t,
   };
 }
-module.exports = { ValidationError, company, quotation, str };
+module.exports = { ValidationError, company, quotation, str, picture, PICTURE_MIMES, PICTURE_MAX };

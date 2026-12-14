@@ -5,23 +5,54 @@
 //   PowerShell:  $env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test" ; npm test
 const TEST_URI = process.env.TEST_MONGODB_URI || '';
 Object.assign(process.env, { APP_PASSWORD: 'test-password-123', MONGODB_URI: TEST_URI });
-const { test, before, after } = require('node:test');
+const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/server');
 const store = require('../src/store');
 
+const storage = require('../src/storage');
+const Q = require('../src/quotations');
+
 const skip = TEST_URI ? '' : 'TEST_MONGODB_URI is not set';
+
+// In-memory stand-in for Google Drive (same functions as src/storage.js). drive.fail = true simulates an outage.
+const { Readable } = require('stream');
+const drive = { files: new Map(), fail: false, n: 0 };
+const outage = () => Object.assign(new Error('Google Drive error (500): simulated outage'), { status: 502, expose: true, drive: true, driveStatus: 500 });
+const gone = () => Object.assign(new Error('Google Drive error (404): File not found'), { status: 502, expose: true, drive: true, driveStatus: 404 });
+const live = (id) => { if (drive.fail) throw outage(); const f = drive.files.get(id); if (!f || f.trashed) throw gone(); return f; };
+Object.assign(storage, {
+  configured: () => true,
+  put: async (name, data, mimeType) => { if (drive.fail) throw outage(); const id = 'fake-file-' + String(++drive.n).padStart(6, '0'); drive.files.set(id, { name, data: Buffer.from(data), mimeType, trashed: false }); return id; },
+  replace: async (id, data, mimeType, name) => { const f = live(id); Object.assign(f, { data: Buffer.from(data), mimeType }, name ? { name } : {}); return id; },
+  get: async (id) => Readable.from([live(id).data]),
+  getBuffer: async (id) => live(id).data,
+  remove: async (id) => { if (drive.fail) throw outage(); const f = drive.files.get(id); if (f) f.trashed = true; },
+  exists: async (id) => { if (drive.fail) throw outage(); const f = drive.files.get(id); return !!f && !f.trashed; },
+  list: async (prefix) => { if (drive.fail) throw outage(); return [...drive.files].filter(([, f]) => !f.trashed && f.name.startsWith(prefix)).map(([id, f]) => ({ id, name: f.name, mimeType: f.mimeType })); },
+});
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const PNG_BYTES = Buffer.from(PNG.split(',')[1], 'base64');
+const PDF = (t) => Buffer.from('%PDF-1.4\n% ' + t + '\n%%EOF');
 let server; let base; let token;
 before(async () => {
   if (skip) return;
   await store.connect({ seed: false });
   await Promise.all(Object.values(store.models).map((M) => M.deleteMany({}))); // start from an empty test database
   await store.seed();
+});
+// a fresh app per test, so the write rate limit (40 per minute) does not add up across tests
+beforeEach(async () => {
+  if (skip) return;
   server = createApp().listen(0); base = `http://127.0.0.1:${server.address().port}/api`;
   token = (await (await fetch(base + '/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'test-password-123' }) })).json()).token;
 });
-after(async () => { server?.close(); if (!skip) await store.close().catch(() => {}); });
+afterEach(() => { server?.close(); server = null; });
+after(async () => { if (!skip) await store.close().catch(() => {}); });
 
+const raw = (m, p, init = {}) => fetch(base + p, { method: m, ...init, headers: { authorization: 'Bearer ' + token, ...(init.headers || {}) } });
+const putPdf = (id, buf) => { const fd = new FormData(); fd.append('pdf', new Blob([buf], { type: 'application/pdf' }), 'q.pdf'); return raw('PUT', `/quotations/${id}/pdf`, { body: fd }); };
+const bytes = async (r) => Buffer.from(await r.arrayBuffer());
 const j = (m, p, b) => fetch(base + p, { method: m, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
 const body = (o = {}) => ({ refNumber: 'VA096', date: '2026-11-30', customer: { name: 'JAYANT', address: 'Blr', mobile: '9' }, gstPercent: '0', notes: 'n', items: [{ qty: '475', unit: 'kgs', rate: '160', materialName: 'MS Pipe' }, { qty: '', unit: 'Ls', rate: '20000' }], ...o });
 const az = (names) => [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
@@ -44,19 +75,25 @@ test('seed, create, read, edit, search, delete, settings snapshot', async (t) =>
   const s = await (await j('GET', '/settings')).json(); assert.equal(s._id, undefined); s.company.accountNo = '111';
   assert.equal((await j('PUT', '/settings', s)).status, 200);
   assert.equal((await (await j('GET', '/quotations/' + created._id)).json()).company.accountNo, '32806512905');
-  // edit
-  const upd = await (await j('PUT', '/quotations/' + created._id, body({ items: [{ qty: '475', unit: 'kgs', rate: '170' }] }))).json();
-  assert.equal(upd.grandTotal, '80750.00'); assert.equal(upd.createdAt, created.createdAt); assert.equal(upd.company.accountNo, '111'); assert.equal(upd.items.length, 1);
+  // edit = a NEW quotation VA096_1; the original stays exactly as it was
+  const before1 = await (await j('GET', '/quotations/' + created._id)).json();
+  const r1 = await j('PUT', '/quotations/' + created._id, body({ refNumber: 'IGNORED', items: [{ qty: '475', unit: 'kgs', rate: '170' }] }));
+  assert.equal(r1.status, 201); const upd = await r1.json();
+  assert.equal(upd.refNumber, 'VA096_1'); assert.notEqual(upd._id, created._id); assert.equal(upd.revisionOf, created._id); assert.equal(upd.baseNo, 'VA096');
+  assert.equal(upd.grandTotal, '80750.00'); assert.equal(upd.company.accountNo, '111'); assert.equal(upd.items.length, 1);
+  assert.deepEqual(await (await j('GET', '/quotations/' + created._id)).json(), before1);
   // concurrent writes are all kept
   await Promise.all([1, 2, 3, 4, 5].map((i) => j('POST', '/quotations', body({ refNumber: 'C' + i }))));
-  list = await (await j('GET', '/quotations?limit=100')).json(); assert.equal(list.total, 6); assert.equal(list.rows[list.rows.length - 1]._id, created._id); // newest first
+  list = await (await j('GET', '/quotations?limit=100')).json(); assert.equal(list.total, 7); assert.equal(list.rows[list.rows.length - 1]._id, created._id); // newest first
+  assert.ok(list.rows.every((r) => r.pdfStatus === 'pending'));
   // delete + errors
   assert.equal((await j('DELETE', '/quotations/' + created._id)).status, 200);
   assert.equal((await j('DELETE', '/quotations/' + created._id)).status, 404);
   assert.equal((await j('GET', '/quotations/' + created._id)).status, 404);
   assert.equal((await j('PUT', '/quotations/nope', body())).status, 404);
+  assert.equal((await j('PUT', '/quotations/' + created._id, body())).status, 404); // deleted: nothing to revise
   assert.equal((await j('POST', '/quotations', body({ refNumber: '' }))).status, 400);
-  assert.equal((await (await j('GET', '/quotations')).json()).total, 5);
+  assert.equal((await (await j('GET', '/quotations')).json()).total, 6);
 });
 
 test('materials: add, duplicate (also concurrent), validation, sorted list, remove', async (t) => {
@@ -89,4 +126,142 @@ test('finishes: seeded, add, duplicate, validation, sorted list, remove', async 
   assert.equal(after1.length, list0.length + 1); assert.equal(after1[0].name, 'Anodised');
   assert.equal((await j('DELETE', '/finishes/' + f._id)).status, 200);
   assert.equal((await j('DELETE', '/finishes/' + f._id)).status, 404);
+});
+
+test('revision numbering: 400 -> 400_1, 400_2; editing 400_1 gives the next free number; concurrent edits all get their own number', async (t) => {
+  if (skip) return t.skip(skip);
+  const q400 = await (await j('POST', '/quotations', body({ refNumber: '400' }))).json();
+  const rev = async (id) => { const r = await j('PUT', '/quotations/' + id, body()); assert.equal(r.status, 201); return r.json(); };
+  assert.deepEqual(await (await j('GET', `/quotations/${q400._id}/next-revision`)).json(), { baseNo: '400', refNumber: '400_1' });
+  const a = await rev(q400._id); assert.equal(a.refNumber, '400_1');
+  const b = await rev(q400._id); assert.equal(b.refNumber, '400_2');
+  const c = await rev(a._id); assert.equal(c.refNumber, '400_3'); assert.equal(c.revisionOf, a._id); assert.equal(c.baseNo, '400');
+  // only 500 and 500_1 exist: editing 500_1 gives 500_2
+  const q500 = await (await j('POST', '/quotations', body({ refNumber: '500' }))).json();
+  const d = await rev(q500._id); assert.equal(d.refNumber, '500_1');
+  assert.equal((await (await j('GET', `/quotations/${d._id}/next-revision`)).json()).refNumber, '500_2');
+  assert.equal((await rev(d._id)).refNumber, '500_2');
+  // concurrent saves: the unique index refuses the loser, which retries with the next number
+  const q600 = await (await j('POST', '/quotations', body({ refNumber: '600' }))).json();
+  const many = await Promise.all([1, 2, 3, 4, 5].map(() => rev(q600._id)));
+  assert.deepEqual(many.map((x) => x.refNumber).sort(), ['600_1', '600_2', '600_3', '600_4', '600_5']);
+});
+
+test('duplicate quotation number is rejected (also by the unique index, also concurrently)', async (t) => {
+  if (skip) return t.skip(skip);
+  assert.equal(store.refIndexUnique(), true);
+  assert.equal((await j('POST', '/quotations', body({ refNumber: 'DUP1' }))).status, 201);
+  const r = await j('POST', '/quotations', body({ refNumber: 'DUP1' })); assert.equal(r.status, 409); assert.match((await r.json()).message, /DUP1 already exists/);
+  await assert.rejects(store.models.Quotation.create({ refNumber: 'DUP1' }), (e) => e.code === 11000);
+  const race = await Promise.all([1, 2, 3].map(() => j('POST', '/quotations', body({ refNumber: 'DUP2' }))));
+  assert.deepEqual(race.map((x) => x.status).sort(), [201, 409, 409]);
+});
+
+test('Drive: pictures, PDF and JSON; revision has its own copies; original files untouched', async (t) => {
+  if (skip) return t.skip(skip);
+  drive.fail = false;
+  const res = await j('POST', '/quotations', body({ refNumber: '700', items: [{ qty: '1', unit: 'Nos', rate: '5', images: [PNG, PNG] }] }));
+  assert.equal(res.status, 201); const q = await res.json();
+  assert.equal(q.driveWarning, undefined); assert.equal(q.pdfStatus, 'pending');
+  assert.equal(q.items[0].images.length, 2); assert.equal(q.items[0].images[0].dataUrl, undefined); assert.equal(q.items[0].images[0].imageFileId, undefined);
+  const stored = await store.get(q._id);
+  const picIds = stored.items[0].images.map((p) => p.imageFileId); assert.ok(picIds.every((id) => drive.files.has(id)));
+  assert.ok(stored.items[0].images.every((p) => p.dataUrl === undefined)); // moved out of MongoDB
+  const img = await raw('GET', `/quotations/${q._id}/images/${q.items[0].images[0].id}`);
+  assert.equal(img.status, 200); assert.equal(img.headers.get('content-type'), 'image/png'); assert.ok((await bytes(img)).equals(PNG_BYTES));
+  assert.equal((await raw('GET', `/quotations/${q._id}/images/nope`)).status, 404);
+  assert.equal((await raw('GET', `/quotations/${q._id}/pdf`)).status, 404); // no PDF yet
+
+  // PDF + JSON
+  let r = await putPdf(q._id, PDF('700')); assert.equal(r.status, 200); assert.deepEqual(await r.json(), { pdfStatus: 'ok', refNumber: '700' });
+  const s1 = await store.get(q._id);
+  assert.equal(drive.files.get(s1.pdfFileId).name, 'Q-700.pdf'); assert.equal(drive.files.get(s1.jsonFileId).name, 'Q-700.json');
+  const json = JSON.parse(drive.files.get(s1.jsonFileId).data.toString());
+  assert.equal(json.quotation.refNumber, '700'); assert.equal(json.quotation.pdfFileId, undefined); assert.equal(json.quotation.items[0].images[0].imageFileId, picIds[0]);
+  assert.doesNotMatch(JSON.stringify(json), /test-password|mongodb:|refresh/i);
+  const pdf = await raw('GET', `/quotations/${q._id}/pdf`); assert.equal(pdf.status, 200); assert.equal(pdf.headers.get('content-type'), 'application/pdf'); assert.ok((await bytes(pdf)).equals(PDF('700')));
+  assert.equal((await (await j('GET', '/quotations/' + q._id)).json()).pdfStatus, 'ok');
+  r = await putPdf(q._id, PDF('changed')); assert.equal(r.status, 200); // a saved PDF is never replaced
+  assert.ok(drive.files.get(s1.pdfFileId).data.equals(PDF('700')));
+  const original = await (await j('GET', '/quotations/' + q._id)).json();
+  const originalFiles = JSON.stringify([...drive.files].filter(([id]) => [s1.pdfFileId, s1.jsonFileId, ...picIds].includes(id)));
+
+  // edit -> 700_1 with its own picture copies, PDF and JSON
+  const shown = await Promise.all(q.items[0].images.map(async (p) => 'data:image/png;base64,' + (await bytes(await raw('GET', `/quotations/${q._id}/images/${p.id}`))).toString('base64')));
+  const rv = await (await j('PUT', '/quotations/' + q._id, body({ items: [{ qty: '2', unit: 'Nos', rate: '5', images: shown }] }))).json();
+  assert.equal(rv.refNumber, '700_1');
+  const s2 = await store.get(rv._id);
+  const revPics = s2.items[0].images.map((p) => p.imageFileId); assert.equal(revPics.length, 2);
+  assert.ok(revPics.every((id) => !picIds.includes(id) && drive.files.has(id)));
+  assert.notEqual(s2.items[0].images[0].id, stored.items[0].images[0].id);
+  assert.equal((await putPdf(rv._id, PDF('700_1'))).status, 200);
+  const s3 = await store.get(rv._id);
+  assert.equal(drive.files.get(s3.pdfFileId).name, 'Q-700_1.pdf'); assert.equal(drive.files.get(s3.jsonFileId).name, 'Q-700_1.json');
+  assert.notEqual(s3.pdfFileId, s1.pdfFileId);
+  assert.deepEqual(await (await j('GET', '/quotations/' + q._id)).json(), original); // original quotation unchanged
+  assert.equal(JSON.stringify([...drive.files].filter(([id]) => [s1.pdfFileId, s1.jsonFileId, ...picIds].includes(id))), originalFiles); // and its Drive files
+
+  // delete removes only that quotation's Drive files (to the trash)
+  assert.equal((await j('DELETE', '/quotations/' + rv._id)).status, 200);
+  assert.ok([s3.pdfFileId, s3.jsonFileId, ...revPics].every((id) => drive.files.get(id).trashed));
+  assert.ok([s1.pdfFileId, s1.jsonFileId, ...picIds].every((id) => !drive.files.get(id).trashed));
+});
+
+test('Drive outage: the quotation is still saved, PDF stays pending, retry works; delete refuses while Drive is down', async (t) => {
+  if (skip) return t.skip(skip);
+  drive.fail = true;
+  const res = await j('POST', '/quotations', body({ refNumber: '800', items: [{ qty: '1', unit: 'Nos', rate: '5', images: [PNG] }] }));
+  assert.equal(res.status, 201); const q = await res.json();
+  assert.match(q.driveWarning, /stay in the database/);
+  assert.equal((await store.get(q._id)).items[0].images[0].dataUrl, PNG); // kept in MongoDB
+  const img = await raw('GET', `/quotations/${q._id}/images/${q.items[0].images[0].id}`); assert.equal(img.status, 200); assert.ok((await bytes(img)).equals(PNG_BYTES));
+  let r = await putPdf(q._id, PDF('800')); assert.equal(r.status, 503);
+  const body503 = await r.json(); assert.equal(body503.pdfStatus, 'pending'); assert.match(body503.message, /quotation is saved/);
+  const g = await (await j('GET', '/quotations/' + q._id)).json(); assert.equal(g.pdfStatus, 'pending'); assert.match(g.pdfMessage, /could not be stored/);
+  assert.equal((await j('PUT', '/quotations/' + q._id, body())).status, 201); // editing also works while Drive is down
+  // delete is refused while the files cannot be removed (else a restore would bring it back)
+  drive.fail = false; assert.equal((await putPdf(q._id, PDF('800'))).status, 200); drive.fail = true;
+  assert.equal((await j('DELETE', '/quotations/' + q._id)).status, 502);
+  assert.ok(await store.get(q._id));
+  drive.fail = false;
+  const s = await store.get(q._id);
+  assert.equal(s.pdfStatus, 'ok'); assert.equal(s.pdfMessage, undefined); assert.ok(s.items[0].images[0].imageFileId); assert.equal(s.items[0].images[0].dataUrl, undefined); // retry moved the picture too
+  assert.equal((await j('DELETE', '/quotations/' + q._id)).status, 200);
+});
+
+test('restore-from-drive rebuilds missing quotations from the JSON copies', async (t) => {
+  if (skip) return t.skip(skip);
+  drive.fail = false;
+  const q = await (await j('POST', '/quotations', body({ refNumber: '900', items: [{ qty: '3', unit: 'Nos', rate: '7', images: [PNG] }] }))).json();
+  assert.equal((await putPdf(q._id, PDF('900'))).status, 200);
+  const before = await store.get(q._id);
+  await store.models.Quotation.deleteOne({ _id: q._id }); // lost in MongoDB
+  const r = await (await j('POST', '/quotations/restore-from-drive')).json();
+  assert.deepEqual(r.restored, ['900']); assert.equal(r.failed.length, 0); assert.ok(r.skipped >= 1);
+  const after = await store.get(q._id);
+  for (const k of ['refNumber', 'grandTotal', 'createdAt', 'pdfFileId', 'jsonFileId', 'pdfStatus']) assert.deepEqual(after[k], before[k], k);
+  assert.deepEqual(after.items[0].images, before.items[0].images);
+  assert.equal((await raw('GET', `/quotations/${q._id}/pdf`)).status, 200);
+  assert.deepEqual((await (await j('POST', '/quotations/restore-from-drive')).json()).restored, []); // running again restores nothing
+  // a broken or foreign JSON file is reported, not imported
+  await storage.put('Q-broken.json', Buffer.from('{"format":"aps-quotation","quotation":{"_id":"x"}}'), 'application/json');
+  const r2 = await (await j('POST', '/quotations/restore-from-drive')).json();
+  assert.equal(r2.failed.length, 1); assert.equal(r2.failed[0].file, 'Q-broken.json');
+});
+
+test('old quotations with data-URL pictures: readable, editable, and the migration moves them to Drive', async (t) => {
+  if (skip) return t.skip(skip);
+  drive.fail = false;
+  const now = new Date().toISOString();
+  await store.models.Quotation.collection.insertOne({ _id: '00000000-0000-4000-8000-000000000001', ...body({ refNumber: 'OLD1' }), items: [{ qty: '1', unit: 'Nos', rate: '1', amount: '1.00', images: [PNG] }], company: null, createdAt: now, updatedAt: now });
+  const g = await (await j('GET', '/quotations/00000000-0000-4000-8000-000000000001')).json();
+  assert.equal(g.pdfStatus, 'pending'); assert.deepEqual(g.items[0].images, [{ id: 'L0-0', mime: 'image/png' }]);
+  assert.ok((await bytes(await raw('GET', '/quotations/00000000-0000-4000-8000-000000000001/images/L0-0'))).equals(PNG_BYTES));
+  const dry = await Q.uploadPictures(await store.get(g._id), { legacy: true, dryRun: true }); assert.equal(dry.pending, 1);
+  assert.equal(typeof (await store.get(g._id)).items[0].images[0], 'string'); // dry run changed nothing
+  assert.ok((await store.withDbPictures()).some((x) => x._id === g._id));
+  const m = await Q.uploadPictures(await store.get(g._id), { legacy: true, confirm: true }); assert.equal(m.moved, 1);
+  const pic = (await store.get(g._id)).items[0].images[0]; assert.ok(pic.imageFileId); assert.equal(pic.dataUrl, undefined); assert.ok(drive.files.get(pic.imageFileId).data.equals(PNG_BYTES));
+  assert.ok(!(await store.withDbPictures()).some((x) => x._id === g._id)); // resumable: nothing left to do for it
+  assert.equal((await Q.uploadPictures(await store.get(g._id), { legacy: true, confirm: true })).moved, 0);
 });

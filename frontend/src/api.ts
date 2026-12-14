@@ -1,4 +1,4 @@
-import type { Quotation, Company } from './lib/types';
+import type { Quotation, Company, Item } from './lib/types';
 
 // Login token from POST /api/login. Kept in sessionStorage (gone when the tab closes), sent on every request.
 const TOKEN_KEY = 'aps_token';
@@ -10,20 +10,35 @@ export const session = {
   logout: () => { sessionStorage.removeItem(TOKEN_KEY); window.dispatchEvent(new Event(AUTH_EVENT)); },
 };
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function send(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = {};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const form = body instanceof FormData;
+  if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
   const token = session.token(); if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
-  try { res = await fetch('/api' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); }
+  try { res = await fetch('/api' + path, { method, headers, body: body === undefined ? undefined : form ? body : JSON.stringify(body) }); }
   catch { throw new Error('Cannot reach the server. Is the backend running?'); }
-  const data = (res.headers.get('content-type') ?? '').includes('json') ? await res.json().catch(() => null) : null;
   if (res.status === 401 && path !== '/login') { session.logout(); throw new Error('Please log in again.'); }
-  if (!res.ok) throw new Error(data?.message || `Request failed (${res.status})`);
-  return data as T;
+  if (!res.ok) {
+    const data = (res.headers.get('content-type') ?? '').includes('json') ? await res.json().catch(() => null) : null;
+    throw new Error(data?.message || `Request failed (${res.status})`);
+  }
+  return res;
 }
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await send(method, path, body);
+  return ((res.headers.get('content-type') ?? '').includes('json') ? await res.json().catch(() => null) : null) as T;
+}
+const blob = async (path: string) => (await send('GET', path)).blob();
+const toDataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('Could not read a picture.')); r.readAsDataURL(b); });
 export interface Settings { company: Company; defaults: { notes: string; specification: string; gstPercent: string } }
-export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal: string; updatedAt: string }
+export type PdfStatus = 'ok' | 'pending';
+export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal: string; updatedAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string }
+/** A picture as the server describes it; the content comes from /quotations/:id/images/:imageId. */
+export interface PicRef { id: string; mime: string }
+/** A saved quotation as the API returns it (pictures as references). */
+export type StoredQuotation = Omit<Quotation, 'items'> & { _id: string; items: (Omit<Item, 'images'> & { images: PicRef[] })[]; driveWarning?: string };
+export interface RestoreResult { found: number; restored: string[]; skipped: number; failed: { file: string; reason: string }[] }
 export interface Finish { _id: string; name: string }
 export interface Material { _id: string; name: string; grade?: string; workTitle?: string; unit?: string }
 export const api = {
@@ -37,8 +52,23 @@ export const api = {
   settings: () => req<Settings>('GET', '/settings'),
   saveSettings: (s: Settings) => req<Settings>('PUT', '/settings', s),
   list: (q = '', limit = 50) => req<{ total: number; rows: Row[] }>('GET', `/quotations?limit=${limit}&q=${encodeURIComponent(q)}`),
-  get: (id: string) => req<Quotation>('GET', `/quotations/${id}`),
-  create: (q: unknown) => req<Quotation>('POST', '/quotations', q),
-  update: (id: string, q: unknown) => req<Quotation>('PUT', `/quotations/${id}`, q),
+  get: (id: string) => req<StoredQuotation>('GET', `/quotations/${id}`),
+  /** The quotation with every picture loaded as a data URL (for the edit form and the PDF). */
+  load: async (id: string): Promise<Quotation & { _id: string }> => {
+    const s = await api.get(id);
+    const items = await Promise.all(s.items.map(async (it) => ({ ...it, images: await Promise.all(it.images.map(async (p) => {
+      try { return await toDataUrl(await blob(`/quotations/${id}/images/${encodeURIComponent(p.id)}`)); }
+      catch (e: any) { throw new Error(`A picture of quotation ${s.refNumber} could not be loaded: ${e.message}`); }
+    })) } as Item)));
+    return { ...s, items };
+  },
+  create: (q: unknown) => req<StoredQuotation>('POST', '/quotations', q),
+  /** Saves an edited quotation as a NEW revision (<base>_<n>); the original is not changed. */
+  saveRevision: (id: string, q: unknown) => req<StoredQuotation>('PUT', `/quotations/${id}`, q),
+  nextRevision: (id: string) => req<{ baseNo: string; refNumber: string }>('GET', `/quotations/${id}/next-revision`),
+  uploadPdf: (id: string, pdf: Blob, fileName: string) => { const fd = new FormData(); fd.append('pdf', pdf, fileName); return req<{ pdfStatus: PdfStatus }>('PUT', `/quotations/${id}/pdf`, fd); },
+  /** The PDF stored in Google Drive. */
+  pdf: (id: string) => blob(`/quotations/${id}/pdf`),
+  restoreFromDrive: () => req<RestoreResult>('POST', '/quotations/restore-from-drive'),
   remove: (id: string) => req<{ ok: boolean }>('DELETE', `/quotations/${id}`),
 };

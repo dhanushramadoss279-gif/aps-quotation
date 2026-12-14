@@ -10,6 +10,10 @@ export interface Quotation {
   items: Item[]; gstPercent: string; notes: string;
   company: Company; subtotal: string; gstAmount: string; grandTotal: string;
   createdAt?: string; updatedAt?: string;
+  /** "ok" when the PDF and JSON copy are in Google Drive. */
+  pdfStatus?: 'ok' | 'pending'; pdfMessage?: string;
+  /** Set on a revision: id of the quotation it was edited from, and the base number (400 for 400_2). */
+  revisionOf?: string; baseNo?: string;
 }
 export const UNITS = ['Nos', 'kgs', 'rft', 'sq ft', 'sq mt', 'sides', 'Ls', 'mm', 'cm', 'inch', 'ft', 'm'];
 export const DEFAULT_NOTES = [

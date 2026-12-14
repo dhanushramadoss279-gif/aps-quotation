@@ -3,7 +3,7 @@
 React + TypeScript + Vite + Tailwind | Node.js + Express | MongoDB Atlas (Mongoose) | jsPDF + AutoTable | password login
 
 Workflow: **Customer details -> choose a material (10 samples) -> specifications, quantity, rate -> automatic totals -> PDF preview -> download.**
-Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a password first. PDFs are not stored: they are generated again from the saved quotation data whenever you view or download one.
+Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a password first. After each save the PDF, a JSON copy of the quotation and its pictures are stored in **Google Drive** (your own account). Saved quotations are never changed: editing one saves a new revision (400 -> 400_1, 400_2, ...).
 
 ## 1. Install and run on Windows
 
@@ -19,6 +19,25 @@ APP_PASSWORD=<the password people type on the login page>
 * `MONGODB_URI`: in Atlas, **Connect > Drivers**. Put a database name (e.g. `aps`) after `.net/`. In **Network Access**, allow the IP address of this computer (and of Render, see below).
 * `APP_PASSWORD`: choose a long password. Changing it later logs every open browser out.
 * `backend/.env` is listed in `.gitignore` and must never be committed or shared. The server never prints the connection string or sends it to the browser.
+
+**Google Drive (PDFs, JSON copies, pictures).** The app uses your own Google account with the narrow permission *drive.file* (it can only see the files it created). Without these settings quotations are still saved, but the PDF stays "pending".
+
+1. In https://console.cloud.google.com create a project, then **APIs & Services > Library > Google Drive API > Enable**.
+2. **OAuth consent screen**: User type *External*, fill in the app name and your email, add the scope `.../auth/drive.file`, then **Publish app** (status *In production*). While it stays in *Testing*, Google expires the refresh token after 7 days.
+3. **Credentials > Create credentials > OAuth client ID**, type **Web application**, authorised redirect URI `http://localhost:4000/oauth2callback`. Put the ID and secret in `backend\.env`:
+
+```
+GOOGLE_CLIENT_ID=<client ID>
+GOOGLE_CLIENT_SECRET=<client secret>
+GOOGLE_REFRESH_TOKEN=
+GOOGLE_DRIVE_FOLDER_ID=
+```
+
+4. Stop the APS server (the next step uses port 4000), then run `cd backend; node scripts/get-drive-token.js`, open the printed link and allow access. The refresh token is printed only in the terminal: copy it into `GOOGLE_REFRESH_TOKEN`.
+5. Check it: `node scripts/test-storage.js` uploads, reads back, replaces and deletes a small test file and prints PASS or FAIL. Leave `GOOGLE_DRIVE_FOLDER_ID` empty: a folder **APS Quotations** is created once and used (the script prints its ID; a folder you made yourself in Drive cannot be used with drive.file).
+6. Old quotations keep their pictures inside MongoDB until you move them: `node scripts/move-images-to-drive.js --dry-run` (counts only), then `node scripts/move-images-to-drive.js`. It is resumable and removes a picture from MongoDB only after the upload to Drive is confirmed.
+
+The Google values are read only from the environment: they are never sent to the browser, written to Drive or logged.
 
 **2. Install and start.** Double-click **`setup.bat`** (installs packages and builds the app), then **`start.bat`**, and open http://localhost:4000. The server stops with a clear message if `MONGODB_URI` is missing or the database cannot be reached.
 
@@ -43,9 +62,15 @@ node scripts/migrate-json-to-mongo.js            # add --overwrite-settings to r
 
 It is safe to run again: records already in MongoDB (same id, or a material/finish with the same name) are skipped.
 
-**Deploying on Render.** `render.yaml` builds the frontend and runs `node backend/src/server.js`. In the Render dashboard, open **Environment** and add `MONGODB_URI` and `APP_PASSWORD` (the values are never kept in the repository). In Atlas Network Access allow Render's outbound IP addresses (or 0.0.0.0/0 together with a strong database password).
+**Deploying on Render.** `render.yaml` builds the frontend and runs `node backend/src/server.js`. In the Render dashboard, open **Environment** and add `MONGODB_URI`, `APP_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` and, if you set one, `GOOGLE_DRIVE_FOLDER_ID` (the values are never kept in the repository). In Atlas Network Access allow Render's outbound IP addresses (or 0.0.0.0/0 together with a strong database password).
 
-**Tests.** `cd backend; npm test`. Tests that need no database always run. The database tests run only when `TEST_MONGODB_URI` points to a **separate, disposable** database (they delete everything in it), e.g. `$env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test"; npm test`. Otherwise they are skipped.
+**Tests.** `cd backend; npm test`. Tests that need no database always run. The database tests run only when `TEST_MONGODB_URI` points to a **separate, disposable** database (they delete everything in it), e.g. `$env:TEST_MONGODB_URI = "mongodb://127.0.0.1:27017/aps_test"; npm test`. Otherwise they are skipped. Google Drive is replaced by an in-memory stand-in in the tests; `node scripts/test-storage.js` is the live Drive check.
+
+**Quotations, revisions and Drive.**
+* Saving a quotation stores it in MongoDB first, then uploads its pictures (JPEG/PNG/WebP, max 2 MB each) to Drive. The browser then builds the PDF and uploads it; the server stores `Q-<number>.pdf` and `Q-<number>.json` in the Drive folder. You see **Saved to Drive**, or **Quotation saved, PDF upload pending** with a **Retry** button (also on the quotation page as **Upload to Drive**). A Drive problem never loses the quotation.
+* **Edit** never changes the quotation you opened: **Save as new revision (400_1)** creates a new quotation with its own number, PDF, JSON and picture copies. Editing 400 again gives 400_2; editing 400_1 gives the next free number of 400. Quotation numbers are unique.
+* **Delete** moves the quotation's Drive files to the Drive trash (recoverable for 30 days), then deletes it from MongoDB. If Drive cannot be reached, nothing is deleted.
+* **All Quotations > Restore from Drive** re-creates quotations that are missing in MongoDB from the JSON copies in Drive.
 
 ## 2. The PDF
 

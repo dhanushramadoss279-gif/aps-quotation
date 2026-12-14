@@ -1,7 +1,7 @@
 'use strict';
 // Tests that need no database: validation, money maths, login gate, security headers, error handling.
 // The empty MONGODB_URI stops dotenv from loading a real connection string from backend/.env into this test.
-Object.assign(process.env, { APP_PASSWORD: 'test-password-123', MONGODB_URI: '' });
+Object.assign(process.env, { APP_PASSWORD: 'test-password-123', MONGODB_URI: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', GOOGLE_REFRESH_TOKEN: '', GOOGLE_DRIVE_FOLDER_ID: '' });
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/server');
@@ -78,6 +78,72 @@ test('login refuses everything when APP_PASSWORD is not set', async () => {
     });
   } finally { process.env.APP_PASSWORD = saved; }
 });
+
+// ---------- revisions, pictures, PDF upload checks, Drive error hygiene (no database, no Drive)
+const R = require('../src/revisions');
+const Q = require('../src/quotations');
+const storage = require('../src/storage');
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+test('revision numbers: base without trailing _<digits>, highest + 1', () => {
+  assert.equal(R.baseOf('400'), '400'); assert.equal(R.baseOf('400_1'), '400'); assert.equal(R.baseOf('400_12'), '400'); assert.equal(R.baseOf('VA096'), 'VA096');
+  assert.equal(R.baseOf('A_B'), 'A_B'); // only digits count as a revision
+  assert.equal(R.nextNumber('400', ['400']), '400_1');
+  assert.equal(R.nextNumber('400', ['400', '400_1']), '400_2');
+  assert.equal(R.nextNumber(R.baseOf('400_1'), ['400', '400_1']), '400_2'); // editing 400_1 -> next free for base 400
+  assert.equal(R.nextNumber('400', ['400', '400_1', '400_7', '4000_9', '400_x', '1400_8']), '400_8');
+  assert.ok(R.familyRegex('A.1').test('A.1_2')); assert.ok(!R.familyRegex('A.1').test('AX1_2')); // regex characters are literal
+});
+
+test('pictures: JPEG/PNG/WebP up to 2 MB, real content only', () => {
+  assert.equal(V.picture(PNG, 'p').mime, 'image/png');
+  assert.equal(V.picture('data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]).toString('base64'), 'p').mime, 'image/jpeg');
+  assert.equal(V.picture('data:image/webp;base64,' + Buffer.from('RIFF\0\0\0\0WEBPVP8 ').toString('base64'), 'p').mime, 'image/webp');
+  assert.throws(() => V.picture(PNG.replace('image/png', 'image/jpeg'), 'p'), /not a valid JPEG/); // label and bytes disagree
+  assert.throws(() => V.picture('data:image/gif;base64,R0lGODlh', 'p'), /JPEG, PNG or WebP/);
+  const big = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(2 * 1024 * 1024)]).toString('base64');
+  assert.throws(() => V.picture(big, 'p'), /max 2 MB/);
+  const q = V.quotation({ ...good(), items: [{ qty: '1', unit: 'Nos', rate: '1', images: [PNG] }] }, null);
+  assert.match(q.items[0].images[0].id, /^[0-9a-f-]{36}$/); assert.equal(q.items[0].images[0].mime, 'image/png'); assert.equal(q.items[0].images[0].dataUrl, PNG);
+});
+
+test('API view hides Drive IDs and picture data; old data-URL pictures are still readable', () => {
+  const doc = { _id: 'x', refNumber: '1', pdfFileId: 'p', jsonFileId: 'j', items: [{ images: [PNG, { id: 'a', mime: 'image/png', imageFileId: 'f' }, { id: 'b', mime: 'image/png', dataUrl: PNG }] }] };
+  const v = Q.toApi(doc);
+  assert.equal(v.pdfFileId, undefined); assert.equal(v.jsonFileId, undefined); assert.equal(v.pdfStatus, 'pending');
+  assert.deepEqual(v.items[0].images, [{ id: 'L0-0', mime: 'image/png' }, { id: 'a', mime: 'image/png' }, { id: 'b', mime: 'image/png' }]);
+  assert.deepEqual(Q.findPicture(doc, 'L0-0').bytes.subarray(1, 4).toString(), 'PNG');
+  assert.equal(Q.findPicture(doc, 'a').fileId, 'f'); assert.equal(Q.findPicture(doc, 'zzz'), null);
+  const j = Q.jsonFor({ ...doc, pdfStatus: 'ok' });
+  assert.equal(j.quotation.pdfFileId, undefined); assert.equal(j.quotation.pdfStatus, undefined); assert.equal(j.quotation.items[0].images[1].imageFileId, 'f');
+});
+
+test('Drive errors never carry tokens; missing settings give a clear 503', async () => {
+  const raw = Object.assign(new Error('invalid_grant'), { config: { headers: { Authorization: 'Bearer ya29.SECRET' } }, response: { status: 400, data: { error: 'invalid_grant', error_description: 'Bad Request' } } });
+  const e = storage.cleanError(raw);
+  assert.equal(e.config, undefined); assert.equal(e.response, undefined); assert.doesNotMatch(e.message, /ya29|SECRET/); assert.match(e.message, /get-drive-token/);
+  assert.doesNotMatch(storage.cleanError(new Error('token ya29.abc.def leaked')).message, /ya29/);
+  assert.equal(storage.configured(), false);
+  await assert.rejects(storage.put('x', Buffer.from('x'), 'text/plain'), (er) => er.status === 503 && /GOOGLE_CLIENT_ID/.test(er.message) && /not configured/.test(er.message));
+});
+
+test('PDF upload: only application/pdf with a %PDF header, max 10 MB (checked before the database)', async () => withServer(async (base) => {
+  const { token } = await (await login(base)).json();
+  const id = '11111111-2222-3333-4444-555555555555';
+  const up = (blob, field = 'pdf', path = id) => { const fd = new FormData(); if (blob) fd.append(field, blob, 'q.pdf'); return fetch(`${base}/api/quotations/${path}/pdf`, { method: 'PUT', headers: { authorization: 'Bearer ' + token }, body: fd }); };
+  const msg = async (r) => (await r.json()).message;
+  let r = await up(new Blob(['hello, not a pdf'], { type: 'application/pdf' })); assert.equal(r.status, 400); assert.match(await msg(r), /%PDF/);
+  r = await up(new Blob(['%PDF-1.4 but text'], { type: 'text/plain' })); assert.equal(r.status, 400); assert.match(await msg(r), /application\/pdf/);
+  r = await up(null); assert.equal(r.status, 400);
+  r = await up(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), 'other'); assert.equal(r.status, 400);
+  r = await up(new Blob([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(10 * 1024 * 1024)])], { type: 'application/pdf' })); assert.equal(r.status, 413); assert.match(await msg(r), /10 MB/);
+  r = await up(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), 'pdf', 'not-an-id'); assert.equal(r.status, 404);
+  // a real-looking PDF passes the checks and only then needs the database (503 here, as there is none)
+  r = await up(new Blob(['%PDF-1.4\n%%EOF'], { type: 'application/pdf' })); assert.equal(r.status, 503);
+  assert.equal((await fetch(`${base}/api/quotations/${id}/pdf`, { method: 'PUT' })).status, 401); // behind the login
+  for (const p of [`/api/quotations/${id}/pdf`, `/api/quotations/${id}/images/a`, `/api/quotations/${id}/next-revision`]) assert.equal((await fetch(base + p)).status, 401, p);
+  assert.equal((await fetch(base + '/api/quotations/restore-from-drive', { method: 'POST' })).status, 401);
+}));
 
 test('public /privacy page: served by the SPA fallback without login (needs a frontend build)', async (t) => {
   const dist = require('path').join(__dirname, '..', '..', 'frontend', 'dist', 'index.html');

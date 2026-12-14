@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const defaults = require('./defaults');
+const R = require('./revisions');
 
 const { Schema } = mongoose;
 const uuid = () => crypto.randomUUID();
@@ -23,9 +24,12 @@ const Finish = mongoose.model('Finish', new Schema({
 const Setting = mongoose.model('Setting', new Schema({ _id: String, company: Object, defaults: Object }, { ...base, collection: 'settings', minimize: false }));
 
 // Quotations keep the exact shape the API validated (strict: false), with ISO-string timestamps as before.
+// Drive fields: pdfFileId, jsonFileId, pdfStatus ("ok" | "pending"), pdfMessage, revisionOf (id of the edited quotation),
+// baseNo (e.g. "400" for 400_2); each picture is { id, mime, imageFileId } once in Drive, { id, mime, dataUrl } until then.
+// Old quotations may still hold pictures as plain data-URL strings; they are read as they are.
+// The unique index on refNumber (the quotation number) is managed in ensureRefIndex(), not here.
 const quotationSchema = new Schema({ _id: { type: String, default: uuid } }, { ...base, collection: 'quotations', strict: false, minimize: false });
 quotationSchema.index({ createdAt: -1 });
-quotationSchema.index({ refNumber: 1 });
 quotationSchema.index({ 'customer.name': 1 });
 const Quotation = mongoose.model('Quotation', quotationSchema);
 
@@ -34,6 +38,32 @@ const FINISHES = ['Powder coated', 'Mirror polish', 'Satin / brushed', 'Black ma
 const dbError = (msg) => Object.assign(new Error(msg), { status: 503, expose: true });
 const redact = (msg) => String(msg).replace(/mongodb(\+srv)?:\/\/\S+/gi, 'mongodb://<hidden>');
 const isDup = (e) => e && (e.code === 11000 || e.code === 11001);
+const conflict = (msg) => Object.assign(new Error(msg), { status: 409 });
+const taken = (no) => conflict(`Quotation number ${no} already exists. Use another number.`);
+
+let refUnique = false;
+/**
+ * Makes refNumber (the quotation number) unique. An older non-unique index of the same name is replaced.
+ * If the database already holds duplicate numbers the unique index cannot be built: the server still starts,
+ * keeps a normal index, checks numbers before saving, and logs which numbers are duplicated.
+ */
+async function ensureRefIndex() {
+  const coll = Quotation.collection;
+  const list = await coll.indexes().catch((e) => { if (e.codeName === 'NamespaceNotFound' || e.code === 26) return []; throw e; });
+  const old = list.find((i) => i.name === 'refNumber_1');
+  if (old && old.unique) { refUnique = true; return; }
+  try {
+    if (old) await coll.dropIndex('refNumber_1').catch((e) => { if (e.codeName !== 'IndexNotFound') throw e; });
+    await coll.createIndex({ refNumber: 1 }, { unique: true, name: 'refNumber_1' });
+    refUnique = true;
+  } catch (e) {
+    if (!isDup(e)) throw e;
+    refUnique = false;
+    const dups = await coll.aggregate([{ $group: { _id: '$refNumber', n: { $sum: 1 } } }, { $match: { n: { $gt: 1 } } }, { $limit: 20 }]).toArray();
+    console.warn(`WARNING: some quotation numbers are used more than once (${dups.map((d) => d._id).join(', ')}). Rename or delete the duplicates and restart to enable the unique index.`);
+    await coll.createIndex({ refNumber: 1 }, { name: 'refNumber_1' }).catch(() => {});
+  }
+}
 const isId = (id) => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
@@ -67,6 +97,7 @@ function connect({ seed: doSeed = true } = {}) {
       throw dbError('Could not connect to the database. Check MONGODB_URI and the Atlas Network Access list (details are in the server log).');
     }
     await Promise.all([Material, Finish, Setting, Quotation].map((M) => M.init()));
+    await ensureRefIndex();
     if (doSeed) await seed();
   })();
   ready.catch(() => { ready = null; mongoose.disconnect().catch(() => {}); }); // allow a retry on the next request
@@ -74,9 +105,21 @@ function connect({ seed: doSeed = true } = {}) {
 }
 const db = () => connect();
 
+async function nextRevisionNo(baseNo) {
+  const rows = await Quotation.find({ refNumber: { $regex: R.familyRegex(baseNo) } }, { refNumber: 1 }).lean();
+  return R.nextNumber(baseNo, rows.map((r) => r.refNumber));
+}
+async function insert(data) {
+  // Without the unique index (old duplicates in the database) the number is at least checked first.
+  if (!refUnique && (await Quotation.exists({ refNumber: data.refNumber }))) throw taken(data.refNumber);
+  const now = new Date().toISOString();
+  try { return (await Quotation.create({ pdfStatus: 'pending', ...data, _id: uuid(), createdAt: now, updatedAt: now })).toObject(); }
+  catch (e) { if (isDup(e)) throw taken(data.refNumber); throw e; }
+}
+
 module.exports = {
   models: { Material, Finish, Setting, Quotation },
-  connect, seed, isDup, nameKey,
+  connect, seed, isDup, nameKey, ensureRefIndex, refIndexUnique: () => refUnique,
   init: () => connect(),
   close: async () => { ready = null; await mongoose.disconnect(); },
 
@@ -110,22 +153,43 @@ module.exports = {
   list: async (q, limit) => {
     await db();
     const filter = q ? { $or: ['refNumber', 'customer.name', 'projectName'].map((f) => ({ [f]: { $regex: esc(q), $options: 'i' } })) } : {};
-    const rows = await Quotation.find(filter, { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, updatedAt: 1 }).sort({ createdAt: -1 }).limit(limit).lean();
+    const rows = await Quotation.find(filter, { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, updatedAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1 }).sort({ createdAt: -1 }).limit(limit).lean();
     return rows;
   },
   get: async (id) => { if (!isId(id)) return null; await db(); return Quotation.findById(id).lean(); },
-  create: async (data) => {
-    await db();
-    const now = new Date().toISOString();
-    const doc = await Quotation.create({ ...data, _id: uuid(), createdAt: now, updatedAt: now });
-    return doc.toObject();
+  /** Saves a new quotation. 409 when the number is already used. */
+  create: async (data) => { await db(); return insert(data); },
+  /**
+   * Saves an edited copy of quotation sourceId as a NEW quotation numbered <base>_<n>; the source is never changed.
+   * A concurrent save that takes the same number makes the unique index refuse it, and the next number is tried.
+   */
+  createRevision: async (sourceId, data) => {
+    if (!isId(sourceId)) return null; await db();
+    const src = await Quotation.findById(sourceId, { refNumber: 1, baseNo: 1 }).lean();
+    if (!src) return null;
+    const baseNo = R.baseOf(src.refNumber);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const refNumber = await nextRevisionNo(baseNo);
+      try { return await insert({ ...data, refNumber, revisionOf: src._id, baseNo }); }
+      catch (e) { if (e.status !== 409) throw e; }
+    }
+    throw conflict('Many revisions were saved at the same moment. Please save again.');
   },
-  update: async (id, data) => {
+  /** The number the next revision of this quotation will get (shown on the edit page; the final number is fixed on save). */
+  nextRevision: async (id) => {
     if (!isId(id)) return null; await db();
-    const old = await Quotation.findById(id, { createdAt: 1 }).lean();
-    if (!old) return null;
-    return Quotation.findOneAndReplace({ _id: id }, { ...data, _id: id, createdAt: old.createdAt, updatedAt: new Date().toISOString() }, { returnDocument: 'after' }).lean();
+    const src = await Quotation.findById(id, { refNumber: 1 }).lean();
+    if (!src) return null;
+    const baseNo = R.baseOf(src.refNumber);
+    return { baseNo, refNumber: await nextRevisionNo(baseNo) };
   },
+  /** Sets/unsets fields of a quotation (Drive file IDs, PDF status, picture entries). Returns the updated document. */
+  patch: async (id, update, extraFilter = {}) => { await db(); return Quotation.findOneAndUpdate({ _id: id, ...extraFilter }, update, { returnDocument: 'after' }).lean(); },
+  /** Inserts a quotation exactly as given (used by restore-from-drive). */
+  insertRaw: async (doc) => { await db(); try { return (await Quotation.create(doc)).toObject(); } catch (e) { if (isDup(e)) throw taken(doc.refNumber); throw e; } },
+  exists: async (filter) => { await db(); return !!(await Quotation.exists(filter)); },
+  /** Every quotation that still has a picture stored in MongoDB (migration script). */
+  withDbPictures: async () => { await db(); return Quotation.find({ $or: [{ 'items.images': { $type: 'string' } }, { 'items.images.dataUrl': { $exists: true } }] }, { _id: 1 }).lean(); },
   remove: async (id) => { if (!isId(id)) return false; await db(); return (await Quotation.deleteOne({ _id: id })).deletedCount === 1; },
 
   isId,

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { Eye, ImagePlus, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
-import { api, Finish, Material, Settings } from '../api';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { CloudOff, Eye, GitBranch, ImagePlus, Loader2, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import { api, Finish, Material, Settings, StoredQuotation } from '../api';
 import MaterialPicker from '../components/MaterialPicker';
 import ListPicker from '../components/ListPicker';
 import DimInput from '../components/DimInput';
 import { amountInWords, inr, lineAmount, totals } from '../lib/money';
-import { usePdfUrl } from '../lib/pdfView';
+import { pdfBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
 import { blankItem, Item, Quotation, UNITS } from '../lib/types';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
 
@@ -21,7 +21,9 @@ function areaOther(unit: string, qty: string): { qty: string; unit: string } | n
   if (['sqmt', 'sqm', 'sqmtr', 'sqmeter', 'sqmetre'].includes(u)) return { qty: r(q * SQFT_PER_SQMT), unit: 'sq ft' };
   return null;
 }
-type Form = Omit<Quotation, 'company' | 'subtotal' | 'gstAmount' | 'grandTotal'>;
+type Form = Omit<Quotation, 'company' | 'subtotal' | 'gstAmount' | 'grandTotal' | 'pdfStatus' | 'pdfMessage' | 'revisionOf' | 'baseNo'>;
+/** A quotation that is saved in MongoDB but whose PDF is not yet in Google Drive. */
+type Pending = { id: string; refNumber: string; blob: Blob; q: Quotation; message: string };
 
 function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial, onAddFinish, onRemoveFinish }: { it: Item; n: number; materials: Material[]; finishes: Finish[]; onAddFinish: (name: string) => void; onRemoveFinish: (f: Finish) => void; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial: (m: Material) => void }) {
   const toast = useToast(); const file = useRef<HTMLInputElement>(null);
@@ -57,7 +59,7 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
           <button type="button" className="text-xs text-secondary underline mt-1" onClick={() => onChange({ specification: defaultSpec })}>Insert default text</button></Field>
         <div className="sm:col-span-6"><span className="label">Pictures / sketches (up to 3)</span><div className="flex flex-wrap gap-2 items-center">
           {it.images.map((src, i) => <div key={i} className="relative"><img src={src} alt="" className="h-16 rounded border border-line" /><button className="absolute -top-2 -right-2 bg-white border border-line rounded-full p-0.5" aria-label="Remove picture" onClick={() => onChange({ images: it.images.filter((_, j) => j !== i) })}><X size={12} /></button></div>)}
-          {it.images.length < 3 && <><input ref={file} type="file" accept="image/png,image/jpeg" multiple hidden onChange={addImages} /><button className="btn btn-ghost btn-sm" onClick={() => file.current?.click()}><ImagePlus size={14} />Add picture</button></>}</div></div>
+          {it.images.length < 3 && <><input ref={file} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={addImages} /><button className="btn btn-ghost btn-sm" onClick={() => file.current?.click()}><ImagePlus size={14} />Add picture</button></>}</div></div>
         <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-2"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} />
           {area && <button type="button" className="text-xs text-secondary underline mt-1 text-left" title={`Change to ${area.unit}`} onClick={() => onChange({ qty: area.qty, unit: area.unit })}>= {area.qty} {area.unit}</button>}</Field>
         <Field label={ls ? 'Lump sum amount' : 'Rate'} className="sm:col-span-2"><NumInput value={it.rate} onChange={(v) => onChange({ rate: v })} /></Field>
@@ -70,19 +72,25 @@ export default function QuotationForm() {
   const { id } = useParams(); const nav = useNavigate(); const toast = useToast();
   const [settings, setSettings] = useState<Settings | null>(null); const [materials, setMaterials] = useState<Material[]>([]); const [finishes, setFinishes] = useState<Finish[]>([]);
   const [f, setF] = useState<Form | null>(null); const [busy, setBusy] = useState(false); const [preview, setPreview] = useState(false); const [err, setErr] = useState('');
+  const [rev, setRev] = useState<{ source: string; baseNo: string; next: string } | null>(null); const [pending, setPending] = useState<Pending | null>(null);
 
   useEffect(() => {
     (async () => {
       try {
         const [s, m, fl] = await Promise.all([api.settings(), api.materials(), api.finishes()]); setSettings(s); setMaterials(m); setFinishes(fl);
-        if (id) { const { company, subtotal, gstAmount, grandTotal, _id, createdAt, updatedAt, ...rest } = await api.get(id); setF({ ...rest, items: rest.items.map((i) => ({ ...blankItem(), ...i })) }); }
+        if (id) {
+          // Data from MongoDB, pictures through the image endpoint. Saving makes a new revision; this one stays as it is.
+          const [{ company, subtotal, gstAmount, grandTotal, _id, createdAt, updatedAt, pdfStatus, pdfMessage, revisionOf, baseNo, ...rest }, next] = await Promise.all([api.load(id), api.nextRevision(id)]);
+          setRev({ source: rest.refNumber, baseNo: next.baseNo, next: next.refNumber });
+          setF({ refNumber: rest.refNumber, date: rest.date, subject: rest.subject, customer: rest.customer, projectName: rest.projectName, projectAddress: rest.projectAddress, gstPercent: rest.gstPercent, notes: rest.notes, items: rest.items.map((i) => ({ ...blankItem(), ...i })) });
+        }
         else setF({ refNumber: '', date: today(), subject: 'QUOTATION FOR FABRICATION WORK', customer: { name: '', address: '', mobile: '' }, projectName: '', projectAddress: '', items: [blankItem()], gstPercent: s.defaults.gstPercent, notes: s.defaults.notes });
       } catch (e: any) { setErr(e.message); }
     })();
   }, [id]);
 
   const calc = useMemo(() => f ? totals(f.items.map((i) => lineAmount(i.qty, i.rate, i.unit)), f.gstPercent || '0') : null, [f]);
-  const full: Quotation | null = useMemo(() => (f && settings && calc ? { ...f, company: settings.company, subtotal: calc.subtotal, gstAmount: calc.gst, grandTotal: calc.grand } : null), [f, settings, calc]);
+  const full: Quotation | null = useMemo(() => (f && settings && calc ? { ...f, refNumber: rev ? rev.next : f.refNumber, company: settings.company, subtotal: calc.subtotal, gstAmount: calc.gst, grandTotal: calc.grand } : null), [f, settings, calc, rev]);
   const pdf = usePdfUrl(preview ? full : null);
 
   if (err) return <div className="card p-4 border-red-200 bg-red-50 text-red-800 text-sm">{err}</div>;
@@ -106,22 +114,39 @@ export default function QuotationForm() {
     if (!window.confirm(`Remove "${x.name}" from your finish list?\nSaved quotations are not affected.`)) return;
     try { await api.removeFinish(x._id); setFinishes((l) => l.filter((y) => y._id !== x._id)); toast.ok('Removed from finishes.'); } catch (e: any) { toast.err(e.message); }
   };
+  /** Uploads the PDF; on success opens the saved quotation, otherwise keeps it as pending with a Retry button. */
+  const upload = async (p: Omit<Pending, 'message'>) => {
+    try { await uploadPdfToDrive(p.id, p.q, p.blob); setPending(null); toast.ok(`Quotation ${p.refNumber}: Saved to Drive.`); nav(`/q/${p.id}`); }
+    catch (e: any) { setPending({ ...p, message: e.message }); }
+  };
   const save = async () => {
     if (!f.refNumber.trim()) return toast.err('Enter the quotation number.');
     if (!f.customer.name.trim()) return toast.err('Enter the customer name.');
     if (f.items.some((i) => !i.materialName.trim() && !i.workTitle.trim() && !i.description.trim())) return toast.err('Each item needs a material name, title or description.');
     setBusy(true);
-    try { const body = { ...f, items: f.items.map((i) => ({ ...i, amount: lineAmount(i.qty, i.rate, i.unit) })) }; const saved = id ? await api.update(id, body) : await api.create(body); toast.ok(`Quotation ${saved.refNumber} saved.`); nav(`/q/${saved._id}`); }
-    catch (e: any) { toast.err(e.message); setBusy(false); }
+    let saved: StoredQuotation;
+    const body = { ...f, items: f.items.map((i) => ({ ...i, amount: lineAmount(i.qty, i.rate, i.unit) })) };
+    try { saved = id ? await api.saveRevision(id, body) : await api.create(body); }
+    catch (e: any) { toast.err(e.message); setBusy(false); return; }
+    if (saved.driveWarning) toast.err(saved.driveWarning);
+    // The PDF is built from what the server saved (its number, e.g. 400_1, and amounts) with the pictures from this form.
+    const q: Quotation = { ...saved, items: saved.items.map((it, i) => ({ ...it, images: body.items[i]?.images ?? [] })) };
+    let blob: Blob;
+    try { blob = pdfBlob(q); } catch (e: any) { setPending(null); toast.err(`Quotation ${saved.refNumber} saved, but the PDF could not be built: ${e.message}`); nav(`/q/${saved._id}`); return; }
+    await upload({ id: saved._id, refNumber: saved.refNumber, blob, q });
+    setBusy(false);
   };
+  const retry = async () => { if (!pending) return; setBusy(true); await upload(pending); setBusy(false); };
   const gstOn = Number(f.gstPercent || 0) > 0;
   return (<>
     <h1 className="text-2xl font-bold text-primary mb-1">{id ? 'Edit Quotation' : 'New Quotation'}</h1>
-    <p className="text-sm text-muted mb-4">Customer details, then materials with specifications, quantity and rate. Totals update as you type.</p>
+    {rev ? <p className="text-sm mb-4 flex items-center gap-1.5 text-secondary"><GitBranch size={15} /><span>Revision of <b>{rev.baseNo}</b>{rev.source !== rev.baseNo && <> (editing {rev.source})</>}. Saving creates the new quotation <b>{rev.next}</b>; {rev.source} stays unchanged.</span></p>
+      : <p className="text-sm text-muted mb-4">Customer details, then materials with specifications, quantity and rate. Totals update as you type.</p>}
     <datalist id="units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
     <div className="space-y-4 pb-28">
       <section className="card p-4"><h2 className="font-semibold text-primary mb-3">Customer and quotation</h2><div className="grid sm:grid-cols-6 gap-3">
-        <Field label="Quotation number *" className="sm:col-span-2"><input className="input" value={f.refNumber} onChange={(e) => set({ refNumber: e.target.value })} placeholder="e.g. VA096" /></Field>
+        <Field label={rev ? 'Quotation number (given on save)' : 'Quotation number *'} className="sm:col-span-2">{rev ? <input className="input bg-surface" value={rev.next} readOnly title={`Revision of ${rev.baseNo}`} />
+          : <input className="input" value={f.refNumber} onChange={(e) => set({ refNumber: e.target.value })} placeholder="e.g. VA096" />}</Field>
         <Field label="Quotation date" className="sm:col-span-2"><input type="date" className="input" value={f.date} onChange={(e) => set({ date: e.target.value })} /></Field>
         <Field label="Mobile number" className="sm:col-span-2"><input className="input" inputMode="tel" value={f.customer.mobile} onChange={(e) => set({ customer: { ...f.customer, mobile: e.target.value } })} /></Field>
         <Field label="Customer name *" className="sm:col-span-3"><input className="input" value={f.customer.name} onChange={(e) => set({ customer: { ...f.customer, name: e.target.value } })} /></Field>
@@ -140,8 +165,13 @@ export default function QuotationForm() {
     </div>
     <div className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-line shadow-[0_-4px_12px_rgba(0,0,0,0.06)]"><div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex items-center gap-3">
       <div className="flex-1 min-w-0"><div className="text-[11px] uppercase tracking-wide text-muted">Grand total</div><div className="text-lg font-bold text-primary tabular-nums truncate">₹ {inr(calc.grand)}</div></div>
-      <button className="btn btn-ghost" onClick={() => setPreview(true)}><Eye size={16} />Preview PDF</button>
-      <button className="btn btn-accent" disabled={busy} onClick={save}>{busy ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}Save</button></div></div>
+      {pending ? (<>
+        <div className="flex items-center gap-2 text-sm text-amber-800 min-w-0"><CloudOff size={16} className="shrink-0" /><span className="truncate" title={pending.message}>Quotation {pending.refNumber} saved, PDF upload pending</span></div>
+        <Link to={`/q/${pending.id}`} className="btn btn-ghost">Open</Link>
+        <button className="btn btn-accent" disabled={busy} onClick={retry}>{busy ? <Loader2 className="animate-spin" size={16} /> : <RotateCcw size={16} />}Retry</button></>) : (<>
+        <button className="btn btn-ghost" onClick={() => setPreview(true)}><Eye size={16} />Preview PDF</button>
+        <button className="btn btn-accent" disabled={busy} onClick={save}>{busy ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}{rev ? `Save as new revision (${rev.next})` : 'Save'}</button></>)}</div></div>
+    {pending && <div className="fixed bottom-16 inset-x-0 z-30 px-3"><div className="max-w-6xl mx-auto card p-3 border-amber-300 bg-amber-50 text-amber-900 text-sm">The quotation is saved in the database. {pending.message}</div></div>}
     {preview && <Modal wide title="PDF preview (unsaved)" onClose={() => setPreview(false)} footer={<button className="btn btn-ghost" onClick={() => setPreview(false)}>Close</button>}>
       {pdf.error ? <p className="text-red-700 text-sm">{pdf.error}</p> : !pdf.url ? <div className="py-10 text-center"><Spinner /></div> : (<><iframe title="Preview" src={pdf.url} className="hidden md:block w-full h-[72vh] rounded border border-line" /><a className="md:hidden btn btn-primary" href={pdf.url} target="_blank" rel="noreferrer">Open PDF preview</a></>)}</Modal>}
   </>);

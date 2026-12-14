@@ -1,10 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import { buildQuotationPdf, recompute } from './pdf';
 import type { Quotation } from './types';
+import { api } from '../api';
 
 export function makePdf(q: Quotation) { return buildQuotationPdf(recompute(q)); }
-export const pdfFileName = (q: Quotation) => `${q.refNumber.replace(/[^A-Za-z0-9._-]+/g, '-') || 'quotation'}.pdf`;
+export const pdfFileName = (q: Pick<Quotation, 'refNumber'>) => `${q.refNumber.replace(/[^A-Za-z0-9._-]+/g, '-') || 'quotation'}.pdf`;
 export function downloadPdf(q: Quotation) { makePdf(q).save(pdfFileName(q)); }
+export const pdfBlob = (q: Quotation) => new Blob([makePdf(q).output('arraybuffer')], { type: 'application/pdf' });
+/** Builds the PDF with the existing jsPDF code and stores it (with the JSON copy) in Google Drive. Throws on failure. */
+export async function uploadPdfToDrive(id: string, q: Quotation, blob = pdfBlob(q)) { await api.uploadPdf(id, blob, `Q-${pdfFileName(q)}`); }
+/** Saves a blob as a file. */
+export function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+/**
+ * Opens a quotation's PDF in a new tab: the copy in Google Drive when it is there, otherwise one built from the saved data.
+ * The tab is opened at once (inside the click) so pop-up blockers allow it, then pointed at the PDF.
+ */
+export async function openPdf(id: string, pdfStatus?: 'ok' | 'pending'): Promise<string | null> {
+  const w = window.open('', '_blank');
+  let note: string | null = null; let blob: Blob;
+  try {
+    try { if (pdfStatus !== 'ok') throw new Error(''); blob = await api.pdf(id); }
+    catch (e: any) { if (e.message) note = `Google Drive copy not available (${e.message}); showing a PDF built from the saved data.`; blob = pdfBlob(await api.load(id)); }
+  } catch (e) { w?.close(); throw e; }
+  const url = URL.createObjectURL(blob);
+  if (w) w.location.href = url; else window.location.href = url;
+  setTimeout(() => URL.revokeObjectURL(url), 120_000);
+  return note;
+}
 
 /** Blob URL of the PDF for the preview frame; rebuilt when the quotation changes. */
 export function usePdfUrl(q: Quotation | null) {

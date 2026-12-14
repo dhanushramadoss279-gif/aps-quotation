@@ -3,7 +3,7 @@ services:
     name: aps-quotation
     runtime: node
     plan: free
-    buildCommand: npm install && npm --prefix frontend install && npm --prefix frontend run build
+    buildCommand: npm install && npm --prefix frontend install --include=dev && npm --prefix frontend run build
     startCommand: node backend/src/server.js
     healthCheckPath: /api/health
     envVars:

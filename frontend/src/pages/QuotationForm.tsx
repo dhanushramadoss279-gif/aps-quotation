@@ -4,7 +4,7 @@ import { CloudOff, Eye, GitBranch, ImagePlus, Loader2, Plus, RotateCcw, Save, Tr
 import { api, Finish, Material, Settings, StoredQuotation } from '../api';
 import MaterialPicker from '../components/MaterialPicker';
 import ListPicker from '../components/ListPicker';
-import DimInput from '../components/DimInput';
+import DimInput, { splitDim } from '../components/DimInput';
 import { amountInWords, inr, lineAmount, totals } from '../lib/money';
 import { pdfBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
 import { blankItem, Item, Quotation, UNITS } from '../lib/types';
@@ -21,12 +21,41 @@ function areaOther(unit: string, qty: string): { qty: string; unit: string } | n
   if (['sqmt', 'sqm', 'sqmtr', 'sqmeter', 'sqmetre'].includes(u)) return { qty: r(q * SQFT_PER_SQMT), unit: 'sq ft' };
   return null;
 }
+// The item's unit is chosen beside Size and printed after it in brackets: "10X10 (sq ft)". The quantity column shows the number only.
+const isLs = (unit: string) => unit.trim().toLowerCase() === 'ls';
+/** "10X10" + "sq ft" -> "10X10 (sq ft)". No unit, or Ls (lump sum), -> no brackets. Empty size -> "". */
+const sizeText = (num: string, unit: string) => { const n = num.trim(), u = unit.trim(); return n ? (u && !isLs(u) ? `${n} (${u})` : n) : ''; };
+/** The size without its unit: strips "(unit)" or a length unit at the end ("10X10 ft" saved before the unit moved here). */
+function sizeNumber(size: string, unit: string): string {
+  const t = (size ?? '').trim(); const u = unit.trim();
+  if (u && t.toLowerCase().endsWith(`(${u.toLowerCase()})`)) return t.slice(0, -(u.length + 2)).trim();
+  return splitDim(t).num;
+}
+/** Size box with a searchable unit box on its right (all units: sq ft, rft, kgs, Nos, ft, mm ...). */
+function SizeInput({ size, unit, onChange }: { size: string; unit: string; onChange: (p: Partial<Item>) => void }) {
+  const [num, setNum] = useState(() => sizeNumber(size, unit));
+  useEffect(() => { // size changed from outside (edit page loaded, another item removed)
+    if (size !== sizeText(num, unit) && sizeNumber(size, unit) !== num.trim()) setNum(sizeNumber(size, unit));
+  }, [size]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="block col-span-2">
+      <span className="label">Size and unit</span>
+      <div className="flex">
+        <input className="input flex-1 min-w-0 !rounded-r-none" value={num} placeholder="e.g. 10 x 10" aria-label="Size"
+          onChange={(e) => { setNum(e.target.value); onChange({ size: sizeText(e.target.value, unit) }); }} />
+        <input className="input !w-28 !rounded-l-none !border-l-0" list="units" placeholder="Search unit" aria-label="Unit" value={unit}
+          onChange={(e) => onChange({ unit: e.target.value, size: sizeText(num, e.target.value) })} />
+      </div>
+    </div>);
+}
 type Form = Omit<Quotation, 'company' | 'subtotal' | 'gstAmount' | 'grandTotal' | 'pdfStatus' | 'pdfMessage' | 'revisionOf' | 'baseNo'>;
 /** A quotation that is saved in MongoDB but whose PDF is not yet in Google Drive. */
 type Pending = { id: string; refNumber: string; blob: Blob; q: Quotation; message: string };
 
 function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial, onAddFinish, onRemoveFinish }: { it: Item; n: number; materials: Material[]; finishes: Finish[]; onAddFinish: (name: string) => void; onRemoveFinish?: (f: Finish) => void; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial?: (m: Material) => void }) {
   const toast = useToast(); const file = useRef<HTMLInputElement>(null);
+  // A unit set from elsewhere (material picked, sq ft <-> sq mt) also updates the "(unit)" after the size.
+  const change = (p: Partial<Item>) => onChange('unit' in p && !('size' in p) ? { ...p, size: sizeText(sizeNumber(it.size, it.unit), p.unit ?? '') } : p);
   const ls = it.unit.trim().toLowerCase() === 'ls';
   const area = areaOther(it.unit, it.qty);
   const addImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -39,13 +68,12 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
       <div className="grid sm:grid-cols-6 gap-3">
         <div className="sm:col-span-4"><MaterialPicker value={it.materialName} grade={it.grade} workTitle={it.workTitle} materials={materials}
           onType={(v) => onChange({ materialName: v })}
-          onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle, unit: m.unit || it.unit })}
+          onPick={(m) => change({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle, unit: m.unit || it.unit })}
           onAdd={() => onAddMaterial(it)} onRemove={onRemoveMaterial} /></div>
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
         <div className="sm:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
         <DimInput label="Thickness" value={it.thickness} defaultUnit="mm" placeholder="e.g. 2" onChange={(v) => onChange({ thickness: v })} />
-        <DimInput label="Size" value={it.size} defaultUnit="ft" brackets placeholder="e.g. 10 x 10" onChange={(v) => onChange({ size: v })} />
-        <Field label="Unit"><input className="input" list="units" placeholder="Search unit" value={it.unit} onChange={(e) => onChange({ unit: e.target.value })} /></Field>
+        <SizeInput size={it.size} unit={it.unit} onChange={change} />
         <ListPicker label="Finish" value={it.finish} items={finishes} placeholder="Pick or type"
           onType={(v) => onChange({ finish: v })} onPick={(f) => onChange({ finish: f.name })} onAdd={() => onAddFinish(it.finish)} onRemove={onRemoveFinish} />
         </div>
@@ -61,7 +89,7 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
           {it.images.map((src, i) => <div key={i} className="relative"><img src={src} alt="" className="h-16 rounded border border-line bg-white" /><button className="absolute -top-2 -right-2 bg-panel border border-line rounded-full p-0.5" aria-label="Remove picture" onClick={() => onChange({ images: it.images.filter((_, j) => j !== i) })}><X size={12} /></button></div>)}
           {it.images.length < 3 && <><input ref={file} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={addImages} /><button className="btn btn-ghost btn-sm" onClick={() => file.current?.click()}><ImagePlus size={14} />Add picture</button></>}</div></div>
         <Field label={ls ? 'Quantity (not used for Ls)' : 'Quantity'} className="sm:col-span-2"><NumInput value={it.qty} disabled={ls} onChange={(v) => onChange({ qty: v })} />
-          {area && <button type="button" className="text-xs text-secondary underline mt-1 text-left" title={`Change to ${area.unit}`} onClick={() => onChange({ qty: area.qty, unit: area.unit })}>= {area.qty} {area.unit}</button>}</Field>
+          {area && <button type="button" className="text-xs text-secondary underline mt-1 text-left" title={`Change to ${area.unit}`} onClick={() => change({ qty: area.qty, unit: area.unit })}>= {area.qty} {area.unit}</button>}</Field>
         <Field label={ls ? 'Lump sum amount' : 'Rate'} className="sm:col-span-2"><NumInput value={it.rate} onChange={(v) => onChange({ rate: v })} /></Field>
         <div className="sm:col-span-2 sm:text-right"><span className="label">Amount</span><div className="py-2 text-lg font-bold tabular-nums">₹ {inr(lineAmount(it.qty, it.rate, it.unit))}</div></div>
       </div>

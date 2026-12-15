@@ -1,34 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Monitor, Moon, Sun } from 'lucide-react';
+import { Moon } from 'lucide-react';
 
-// Light / dark / system theme for the website only (PDFs are always white paper).
+// Light or dark theme for the website only (PDFs are always white paper). Light unless dark mode is switched on.
 // The same choice is read by /theme-init.js before the first paint.
-export type ThemeChoice = 'light' | 'dark' | 'system';
 const KEY = 'aps-theme';
-const media = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null);
-function read(): ThemeChoice {
-  try { const v = localStorage.getItem(KEY); if (v === 'light' || v === 'dark' || v === 'system') return v; } catch { /* storage blocked */ }
-  return 'system';
-}
-function write(c: ThemeChoice) { try { localStorage.setItem(KEY, c); } catch { /* storage blocked: the choice lasts until reload */ } }
-function apply(c: ThemeChoice) { document.documentElement.classList.toggle('dark', c === 'dark' || (c === 'system' && !!media()?.matches)); }
+function readDark(): boolean { try { return localStorage.getItem(KEY) === 'dark'; } catch { return false; /* storage blocked */ } }
+function write(dark: boolean) { try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch { /* storage blocked: the choice lasts until reload */ } }
 
-const NEXT: Record<ThemeChoice, ThemeChoice> = { light: 'dark', dark: 'system', system: 'light' };
-const LABEL: Record<ThemeChoice, string> = { light: 'Light', dark: 'Dark', system: 'System' };
-
-/** Sun / moon / monitor button: Light -> Dark -> System (follows the device). */
+/** "Dark mode" on/off switch. */
 export function ThemeToggle({ className = '', showLabel = false }: { className?: string; showLabel?: boolean }) {
-  const [choice, setChoice] = useState<ThemeChoice>(read);
-  useEffect(() => {
-    apply(choice);
-    if (choice !== 'system') return;
-    const m = media(); if (!m) return;
-    const on = () => apply('system'); m.addEventListener('change', on); return () => m.removeEventListener('change', on);
-  }, [choice]);
-  const Icon = choice === 'light' ? Sun : choice === 'dark' ? Moon : Monitor;
-  const change = () => { const n = NEXT[choice]; write(n); setChoice(n); };
+  const [dark, setDark] = useState(readDark);
+  useEffect(() => { document.documentElement.classList.toggle('dark', dark); }, [dark]);
+  const change = () => { write(!dark); setDark(!dark); };
   return (
-    <button type="button" onClick={change} className={className} title={`Theme: ${LABEL[choice]} (click for ${LABEL[NEXT[choice]]})`} aria-label={`Theme: ${LABEL[choice]}. Switch to ${LABEL[NEXT[choice]]}`}>
-      <Icon size={16} />{showLabel && <span>{LABEL[choice]}</span>}
+    <button type="button" role="switch" aria-checked={dark} onClick={change} className={className}
+      title={dark ? 'Dark mode is on (click to turn off)' : 'Dark mode is off (click to turn on)'} aria-label="Dark mode">
+      <Moon size={16} />{showLabel && <span>Dark mode</span>}
+      <span aria-hidden className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${dark ? 'bg-gold' : 'bg-current/30'}`}>
+        <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${dark ? 'translate-x-[18px]' : 'translate-x-0.5'}`} />
+      </span>
     </button>);
 }

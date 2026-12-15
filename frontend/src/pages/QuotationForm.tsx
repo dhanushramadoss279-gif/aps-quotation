@@ -7,7 +7,6 @@ import ListPicker from '../components/ListPicker';
 import DimInput from '../components/DimInput';
 import { amountInWords, inr, lineAmount, totals } from '../lib/money';
 import { pdfBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
-import { useAuth } from '../lib/auth';
 import { blankItem, Item, Quotation, UNITS } from '../lib/types';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
 
@@ -70,7 +69,7 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
 }
 
 export default function QuotationForm() {
-  const { id } = useParams(); const nav = useNavigate(); const toast = useToast(); const { isAdmin } = useAuth();
+  const { id } = useParams(); const nav = useNavigate(); const toast = useToast();
   const [settings, setSettings] = useState<Settings | null>(null); const [materials, setMaterials] = useState<Material[]>([]); const [finishes, setFinishes] = useState<Finish[]>([]);
   const [f, setF] = useState<Form | null>(null); const [busy, setBusy] = useState(false); const [preview, setPreview] = useState(false); const [err, setErr] = useState('');
   const [rev, setRev] = useState<{ source: string; baseNo: string; next: string } | null>(null); const [pending, setPending] = useState<Pending | null>(null);
@@ -154,7 +153,7 @@ export default function QuotationForm() {
         <Field label="Project name" className="sm:col-span-3"><input className="input" value={f.projectName} onChange={(e) => set({ projectName: e.target.value })} /></Field>
         <Field label="Project address" className="sm:col-span-3"><textarea className="input" rows={2} value={f.projectAddress} onChange={(e) => set({ projectAddress: e.target.value })} /></Field>
         <Field label="Subject line on PDF" className="sm:col-span-6"><input className="input" value={f.subject} onChange={(e) => set({ subject: e.target.value })} /></Field></div></section>
-      {f.items.map((it, i) => <ItemCard key={i} it={it} n={i + 1} materials={materials} onAddMaterial={addMaterial} onRemoveMaterial={isAdmin ? removeMaterial : undefined} finishes={finishes} onAddFinish={addFinish} onRemoveFinish={isAdmin ? removeFinish : undefined} defaultSpec={settings.defaults.specification} canRemove={f.items.length > 1} onChange={(p) => setItem(i, p)} onRemove={() => set({ items: f.items.filter((_, j) => j !== i) })} />)}
+      {f.items.map((it, i) => <ItemCard key={i} it={it} n={i + 1} materials={materials} onAddMaterial={addMaterial} onRemoveMaterial={removeMaterial} finishes={finishes} onAddFinish={addFinish} onRemoveFinish={removeFinish} defaultSpec={settings.defaults.specification} canRemove={f.items.length > 1} onChange={(p) => setItem(i, p)} onRemove={() => set({ items: f.items.filter((_, j) => j !== i) })} />)}
       <button className="btn btn-ghost" onClick={() => set({ items: [...f.items, blankItem()] })}><Plus size={16} />Add another material</button>
       <section className="card p-4 grid lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2"><Field label="Notes / terms (one per line; start with • for a sub-point)"><textarea className="input font-mono text-xs" rows={9} value={f.notes} onChange={(e) => set({ notes: e.target.value })} /></Field></div>

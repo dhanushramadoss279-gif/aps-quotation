@@ -315,7 +315,7 @@ test('a quotation saved before this design (full data in MongoDB) still opens, g
   assert.equal(await store.get(id), null); assert.deepEqual(liveFilesOf('OLD1'), []);
 });
 
-test('roles: a normal user can create, revise and restore but gets 403 on every delete; nothing is deleted; the admin can delete', async (t) => {
+test('roles: a normal user can create, revise, restore and manage materials and finishes, but gets 403 on every quotation delete; the admin can delete', async (t) => {
   if (skip) return t.skip(skip);
   resetDrive();
   const u = (m, p, b) => fetch(base + p, { method: m, headers: { authorization: 'Bearer ' + userToken, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
@@ -326,17 +326,30 @@ test('roles: a normal user can create, revise and restore but gets 403 on every 
   const mat = await (await u('POST', '/materials', { name: 'Role Rod' })).json(); assert.ok(mat._id); // and add materials
   const fin = await (await u('POST', '/finishes', { name: 'Role Finish' })).json(); assert.ok(fin._id); // and finishes
   assert.equal((await u('POST', '/quotations/restore-from-drive')).status, 200); // and restore from Drive
-  const files = Q.fileIds(await store.get(q._id));
-  for (const p of ['/quotations/' + q._id, '/materials/' + mat._id, '/finishes/' + fin._id]) {
-    const r = await u('DELETE', p); assert.equal(r.status, 403, p); assert.match((await r.json()).message, /Only the admin can delete/);
-  }
-  assert.ok(await store.get(q._id)); // still there
-  assert.ok(files.every((id) => !drive.files.get(id).trashed)); // its Drive files untouched
-  assert.ok((await (await u('GET', '/materials')).json()).some((m) => m._id === mat._id));
-  assert.ok((await (await u('GET', '/finishes')).json()).some((f) => f._id === fin._id));
-  // the admin can delete all three
-  for (const p of ['/quotations/' + q._id, '/materials/' + mat._id, '/finishes/' + fin._id]) assert.equal((await j('DELETE', p)).status, 200, p);
-  assert.equal(await store.get(q._id), null); assert.ok(files.every((id) => drive.files.get(id).trashed));
+  // the normal user may remove materials and finishes, with the usual answers for duplicates, bad input and missing ones
+  assert.equal((await u('POST', '/materials', { name: ' role rod ' })).status, 409);
+  assert.equal((await u('POST', '/materials', { name: '' })).status, 400);
+  assert.equal((await u('POST', '/finishes', { name: 'role finish' })).status, 409);
+  assert.equal((await u('POST', '/finishes', { name: 'x'.repeat(81) })).status, 400);
+  assert.equal((await u('DELETE', '/materials/' + mat._id)).status, 200); assert.equal((await u('DELETE', '/materials/' + mat._id)).status, 404);
+  assert.equal((await u('DELETE', '/finishes/' + fin._id)).status, 200); assert.equal((await u('DELETE', '/finishes/' + fin._id)).status, 404);
+  assert.ok(!(await (await u('GET', '/materials')).json()).some((m) => m._id === mat._id));
+  assert.ok(!(await (await u('GET', '/finishes')).json()).some((f) => f._id === fin._id));
+  // ... but no quotation: one made in the app, its revision, an added PDF
+  const revQ = await rev.json();
+  const up = await (await addPdf(PDF('ROLE-UP'), { refNumber: 'ROLE-UP', companyName: 'Role Co', projectName: 'Role project' }, userToken)).json();
+  const all = [q._id, revQ._id, up._id]; const files = (await Promise.all(all.map((id) => store.get(id)))).flatMap(Q.fileIds);
+  for (const id of all) { const r = await u('DELETE', '/quotations/' + id); assert.equal(r.status, 403, id); assert.match((await r.json()).message, /Only the admin can delete quotations/); }
+  for (const id of all) assert.ok(await store.get(id)); // still there
+  assert.ok(files.every((id) => !drive.files.get(id).trashed)); // their Drive files untouched
+  // no token: 401 on all of them
+  for (const p of ['/quotations/' + q._id, '/materials/x', '/finishes/x']) assert.equal((await fetch(base + p, { method: 'DELETE' })).status, 401, p);
+  // the admin can do all of it
+  const m2 = await (await j('POST', '/materials', { name: 'Admin Rod' })).json(); const f2 = await (await j('POST', '/finishes', { name: 'Admin Finish' })).json();
+  assert.equal((await j('DELETE', '/materials/' + m2._id)).status, 200); assert.equal((await j('DELETE', '/finishes/' + f2._id)).status, 200);
+  for (const id of all) assert.equal((await j('DELETE', '/quotations/' + id)).status, 200, id);
+  for (const id of all) assert.equal(await store.get(id), null);
+  assert.ok(files.every((id) => drive.files.get(id).trashed));
 });
 
 test('Add quotation (existing PDF): saved to Drive with its JSON, listed, searchable, opened, not editable; duplicates refused', async (t) => {

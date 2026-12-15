@@ -83,18 +83,19 @@ test('login: two accounts, role in the signed token, /api/me, 401 without or wit
   assert.equal((await login(base)).status, 429);
 }));
 
-test('only the admin can delete: a normal user gets 403 on every delete route (before any database work)', async () => withServer(async (base) => {
+test('only the admin can delete quotations; materials and finishes are open to both roles (checked before any database work)', async () => withServer(async (base) => {
   const tok = async (u, p) => (await (await login(base, u, p)).json()).token;
   const admin = await tok('boss', 'admin-pass-123'); const user = await tok('staff', 'user-pass-456');
   const id = '11111111-2222-3333-4444-555555555555';
-  const routes = [`/api/quotations/${id}`, '/api/materials/1', '/api/finishes/1', '/api/anything-new/1'];
-  for (const p of routes) {
-    const r = await fetch(base + p, { method: 'DELETE', headers: { authorization: 'Bearer ' + user } });
-    assert.equal(r.status, 403, p); assert.match((await r.json()).message, /Only the admin can delete/);
-    assert.equal((await fetch(base + p, { method: 'DELETE' })).status, 401, p); // no token
+  const del = (p, t) => fetch(base + p, { method: 'DELETE', headers: t ? { authorization: 'Bearer ' + t } : {} });
+  // a quotation (made in the app, a revision or an added PDF: all the same route) and any other DELETE route
+  for (const p of [`/api/quotations/${id}`, '/api/quotations/not-an-id', '/api/anything-new/1', '/api/materials/1/extra']) {
+    const r = await del(p, user); assert.equal(r.status, 403, p); assert.match((await r.json()).message, /Only the admin can delete quotations/);
   }
-  // the admin passes the role check (here the missing test database answers 503 instead of deleting anything)
-  for (const p of routes.slice(0, 3)) assert.equal((await fetch(base + p, { method: 'DELETE', headers: { authorization: 'Bearer ' + admin } })).status, 503, p);
+  // materials and finishes: the normal user passes the role check too (the missing test database answers 503)
+  for (const p of ['/api/materials/1', '/api/finishes/1', '/api/materials/1/']) { assert.equal((await del(p, user)).status, 503, p); assert.equal((await del(p, admin)).status, 503, p); }
+  for (const p of [`/api/quotations/${id}`, '/api/materials/1', '/api/finishes/1', '/api/anything-new/1']) assert.equal((await del(p)).status, 401, p); // no token
+  assert.equal((await del(`/api/quotations/${id}`, admin)).status, 503); // the admin passes the role check
   // a normal user may still read and write (validation answers, not 403)
   assert.equal((await fetch(base + '/api/quotations', { method: 'POST', headers: { authorization: 'Bearer ' + user, 'content-type': 'application/json' }, body: '{}' })).status, 400);
 }));

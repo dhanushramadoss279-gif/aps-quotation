@@ -93,6 +93,6 @@ module.exports = {
   /** Express middleware for every route that deletes data or Drive files: only the admin. */
   requireAdmin: (req, _res, next) => {
     if (req.auth?.role === 'admin') return next();
-    next(Object.assign(new Error('Only the admin can delete. You are logged in as a normal user; ask the admin to delete this.'), { status: 403, expose: true }));
+    next(Object.assign(new Error('Only the admin can delete quotations. You are logged in as a normal user; ask the admin to delete this.'), { status: 403, expose: true }));
   },
 };

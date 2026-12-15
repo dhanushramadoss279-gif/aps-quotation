@@ -69,10 +69,12 @@ function createApp() {
   // ---------- everything below needs "Authorization: Bearer <token>"
   app.use('/api', auth.require);
   app.get('/api/me', (req, res) => res.json({ username: req.auth.username, role: req.auth.role }));
-  // Every route that deletes data or Drive files also needs the admin role (403 for a normal user).
+  // Deleting a quotation (made in the app, a revision or an added PDF) with its Drive files needs the admin role
+  // (403 for a normal user). Both roles may add and remove materials and finishes.
   const adminOnly = auth.requireAdmin;
-  // Safety net: any DELETE request under /api, including ones added later, needs the admin role too.
-  app.use('/api', (req, res, next) => (req.method === 'DELETE' ? adminOnly(req, res, next) : next()));
+  const OPEN_TO_BOTH = /^\/(materials|finishes)\/[^/]+\/?$/; // DELETE routes the normal user may use too
+  // Safety net: any other DELETE request under /api, including ones added later, needs the admin role.
+  app.use('/api', (req, res, next) => (req.method === 'DELETE' && !OPEN_TO_BOTH.test(req.path) ? adminOnly(req, res, next) : next()));
 
   app.get('/api/materials', wrap(async (_q, res) => res.json(await store.materials())));
   app.post('/api/materials', writeLimit, wrap(async (req, res) => {
@@ -82,7 +84,7 @@ function createApp() {
     if (!doc) throw err(409, 'This material is already in the list.');
     res.status(201).json(doc);
   }));
-  app.delete('/api/materials/:id', adminOnly, writeLimit, wrap(async (req, res) => {
+  app.delete('/api/materials/:id', writeLimit, wrap(async (req, res) => {
     if (!(await store.removeMaterial(String(req.params.id)))) throw err(404, 'Material not found.');
     res.json({ ok: true });
   }));
@@ -94,7 +96,7 @@ function createApp() {
     if (!doc) throw err(409, 'This finish is already in the list.');
     res.status(201).json(doc);
   }));
-  app.delete('/api/finishes/:id', adminOnly, writeLimit, wrap(async (req, res) => {
+  app.delete('/api/finishes/:id', writeLimit, wrap(async (req, res) => {
     if (!(await store.removeFinish(String(req.params.id)))) throw err(404, 'Finish not found.');
     res.json({ ok: true });
   }));

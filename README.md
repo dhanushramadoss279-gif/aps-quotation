@@ -3,7 +3,7 @@
 React + TypeScript + Vite + Tailwind | Node.js + Express | MongoDB Atlas (Mongoose) | jsPDF + AutoTable | username + password login (admin and user)
 
 Workflow: **Customer details -> choose a material (10 samples) -> specifications, quantity, rate -> automatic totals -> PDF preview -> download.**
-Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a username and password first (two accounts: an admin, and a normal user who can do everything except delete). After each save the PDF, a JSON copy of the quotation and its pictures are stored in **Google Drive** (your own account). Saved quotations are never changed: editing one saves a new revision (400 -> 400_1, 400_2, ...).
+Quotations, materials, finishes and settings are stored in MongoDB (Atlas). The app asks for a username and password first (two accounts: an admin, and a normal user who can do everything except delete quotations). After each save the PDF, a JSON copy of the quotation and its pictures are stored in **Google Drive** (your own account). Saved quotations are never changed: editing one saves a new revision (400 -> 400_1, 400_2, ...).
 
 ## 1. Install and run on Windows
 
@@ -20,7 +20,7 @@ USER_PASSWORD=<normal user password>
 ```
 
 * `MONGODB_URI`: in Atlas, **Connect > Drivers**. Put a database name (e.g. `aps`) after `.net/`. In **Network Access**, allow the IP address of this computer (and of Render, see below).
-* `ADMIN_*` / `USER_*`: two accounts. The **admin** can do everything; the **user** can do everything except delete (quotations with their Drive files, materials, finishes). Use two different usernames and long passwords. If any of the four is missing, or both usernames are the same, every login is refused. Changing any of them later logs every open browser out.
+* `ADMIN_*` / `USER_*`: two accounts. The **admin** can do everything; the **user** can do everything except delete quotations (with their Drive files). Both can add and remove materials and finishes. Use two different usernames and long passwords. If any of the four is missing, or both usernames are the same, every login is refused. Changing any of them later logs every open browser out.
 * `backend/.env` is listed in `.gitignore` and must never be committed or shared. The server never prints the connection string or sends it to the browser.
 
 **Google Drive (PDFs, JSON copies, pictures).** The app uses your own Google account with the narrow permission *drive.file* (it can only see the files it created). The quotations themselves live in Drive, so without these settings (or while Drive cannot be reached) quotations cannot be saved; the app says so clearly.
@@ -90,7 +90,7 @@ Each item prints: optional work title, "Using Materials:" with the material and 
 
 ## 4. Security
 
-* **Login:** two accounts from the `ADMIN_USERNAME`/`ADMIN_PASSWORD` and `USER_USERNAME`/`USER_PASSWORD` environment variables (never in the code or the browser), compared in constant time. A correct login returns a signed token (HMAC-SHA256, valid 12 hours, with the role "admin" or "user" inside the signed part) that the browser keeps in `sessionStorage` (cleared when the tab closes) and sends with every request. Every `/api` route except `/api/health` and `/api/login` answers 401 without a valid token, and the app shows the login page again. **Logout** forgets the token. Login attempts are limited to 10 per 15 minutes per IP address. `GET /api/me` returns the username and role. Every delete route (and any `DELETE` request) answers 403 for the normal user; the app also hides the delete buttons for them. If an account variable is missing, the server refuses all data requests.
+* **Login:** two accounts from the `ADMIN_USERNAME`/`ADMIN_PASSWORD` and `USER_USERNAME`/`USER_PASSWORD` environment variables (never in the code or the browser), compared in constant time. A correct login returns a signed token (HMAC-SHA256, valid 12 hours, with the role "admin" or "user" inside the signed part) that the browser keeps in `sessionStorage` (cleared when the tab closes) and sends with every request. Every `/api` route except `/api/health` and `/api/login` answers 401 without a valid token, and the app shows the login page again. **Logout** forgets the token. Login attempts are limited to 10 per 15 minutes per IP address. `GET /api/me` returns the username and role. Deleting a quotation (made in the app, a revision or an added PDF; and any other `DELETE` request except materials and finishes) answers 403 for the normal user; the app also hides those delete buttons for them. Both roles may add and remove materials and finishes. If an account variable is missing, the server refuses all data requests.
 * **Database:** the connection string comes only from `MONGODB_URI`; error messages and logs hide it.
 * Helmet security headers, CORS limited to same-origin (optional `CORS_ORIGIN` env var for the dev server), rate limits (general and for write calls), server-side validation of every field and image, request-size limit. Money is kept as decimal strings and calculated with integer maths (never floating point).
 
@@ -98,7 +98,7 @@ Each item prints: optional work title, "Using Materials:" with the material and 
 
 Tested here (Linux sandbox):
 * Frontend type-check and production build.
-* Backend tests without a database: validation, money maths, security headers, login gate (two accounts, role in the token, tampered/expired tokens, rate limit, missing account variables, 403 on every delete route for the normal user).
+* Backend tests without a database: validation, money maths, security headers, login gate (two accounts, role in the token, tampered/expired tokens, rate limit, missing account variables, 403 on every quotation delete route for the normal user, materials and finishes open to both).
 * Backend tests against a real local MongoDB: seeding, create / read / search / edit / delete, concurrent writes, settings snapshot, materials and finishes (including duplicate protection under concurrent requests); the migration script (run twice: second run skips everything).
 * Not yet tested against MongoDB **Atlas** itself (needs your `backend/.env`).
 * The complete screen flow in a real browser (Chromium) against the real server: create, live totals, picture upload, PDF preview, save, download, edit, list, validation message, delete, phone-width layout. No console errors.

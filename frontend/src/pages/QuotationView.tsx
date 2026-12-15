@@ -25,16 +25,18 @@ export default function QuotationView() {
   const { id } = useParams(); const nav = useNavigate(); const toast = useToast(); const { isAdmin } = useAuth();
   const [meta, setMeta] = useState<QuotationMeta | null>(null); const [full, setFull] = useState<Quotation | null>(null);
   const [err, setErr] = useState(''); const [del, setDel] = useState(false); const [busy, setBusy] = useState(false); const [uploading, setUploading] = useState(false);
-  const load = useCallback(() => { setFull(null); api.get(id!).then(setMeta).catch((e) => setErr(e.message)); }, [id]);
+  const [dataErr, setDataErr] = useState(''); // the data could not be loaded (shown in place of the PDF)
+  const load = useCallback(() => { setFull(null); setDataErr(''); api.get(id!).then(setMeta).catch((e) => setErr(e.message)); }, [id]);
   useEffect(load, [load]);
   const inDrive = meta?.pdfStatus === 'ok';
   const isUpload = meta?.source === 'upload'; // an added PDF: only the file in Drive, no data to build one from
   const drive = useDrivePdf(id!, !!meta && inDrive);
   // Without a Drive copy (or when Drive cannot be reached) the PDF is built here from the saved data and pictures.
   const needLocal = !!meta && !isUpload && (!inDrive || !!drive.error);
-  useEffect(() => { if (needLocal && !full) api.load(id!).then(setFull).catch((e) => setErr(e.message)); }, [needLocal, full, id]);
+  // If the data cannot be loaded either, the error is shown in place of the PDF; the page (and Delete) stays usable.
+  useEffect(() => { if (needLocal && !full && !dataErr) api.load(id!).then(setFull).catch((e) => setDataErr(e.message)); }, [needLocal, full, dataErr, id]);
   const local = usePdfUrl(needLocal ? full : null);
-  const pdf = needLocal ? { url: local.url, error: local.error } : { url: drive.url, error: isUpload && drive.error ? `Could not open the PDF in Google Drive (${drive.error}).` : null };
+  const pdf = needLocal ? { url: local.url, error: dataErr ? `The PDF cannot be shown: ${dataErr}` : local.error } : { url: drive.url, error: isUpload && drive.error ? `Could not open the PDF in Google Drive (${drive.error}).` : null };
 
   const remove = async () => { setBusy(true); try { await api.remove(id!); toast.ok('Quotation deleted.'); nav('/'); } catch (e: any) { toast.err(e.message); setBusy(false); } };
   const upload = async () => {

@@ -21,7 +21,7 @@ export default function Layout() {
             <NavLink to="/quotations" className={link}><List size={16} />All Quotations</NavLink>
             <NavLink to="/settings" className={link}><Settings size={16} />Settings</NavLink>
             <ThemeToggle showLabel className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap text-white/75 hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold" />
-            <span className="flex items-center gap-1.5 px-2 py-1 text-sm whitespace-nowrap text-white/90" title={me.isAdmin ? 'Admin: can also delete' : 'User: can do everything except delete'}><UserRound size={16} />{me.username}<span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${me.isAdmin ? 'bg-gold text-on-gold' : 'bg-white/20 text-white'}`}>{me.role}</span></span>
+            <span className="flex items-center gap-1.5 px-2 py-1 text-sm whitespace-nowrap text-white/90" title={me.isAdmin ? 'Admin: can also delete quotations' : 'User: can do everything except delete quotations'}><UserRound size={16} />{me.username}<span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${me.isAdmin ? 'bg-gold text-on-gold' : 'bg-white/20 text-white'}`}>{me.role}</span></span>
             <button type="button" onClick={session.logout} className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap text-white/75 hover:bg-white/10"><LogOut size={16} />Logout</button>
           </nav>
         </div>

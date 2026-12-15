@@ -41,3 +41,6 @@ body { background: var(--color-surface); color: var(--color-ink); font-family: "
   .input::placeholder { color: var(--color-muted); opacity: 0.85; }
   .label { @apply block text-xs font-semibold text-muted mb-1 uppercase tracking-wide; }
 }
+
+/* The login page has its own show/hide button: hide the browser's built-in one (Edge) so there are not two. */
+input[type="password"]::-ms-reveal, input[type="password"]::-ms-clear { display: none; }

@@ -15,7 +15,7 @@ export default function Login({ onLogin }: { onLogin: (who: Who) => void }) {
   };
   return (
     <div className="min-h-screen flex items-center justify-center bg-surface p-4">
-      <ThemeToggle showLabel className="btn btn-ghost btn-sm fixed top-3 right-3" />
+      <ThemeToggle showLabel className="fixed top-3 right-4 flex items-center gap-2 text-sm text-muted hover:text-ink cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-secondary/40" />
       <form onSubmit={submit} className="card w-full max-w-sm p-6 space-y-4">
         <div className="text-center">
           <span className="inline-flex bg-brand text-white rounded-full p-3 mb-2"><Lock size={20} /></span>

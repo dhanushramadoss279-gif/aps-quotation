@@ -20,4 +20,11 @@ function totals(amounts, gstPercent) {
   const gst = (sub * g + 5000n) / 10000n;
   return { subtotal: fmt(sub), gstAmount: fmt(gst), grandTotal: fmt(sub + gst) };
 }
-module.exports = { lineAmount, totals };
+// Quantity is free text. A plain number (or nothing) is multiplied by the rate; a lump sum ("Ls") is the rate; any other
+// quantity ("2 sets") makes the amount typed by hand. Mirrors itemAmount in frontend/src/lib/money.ts.
+const isLumpSum = (unit) => String(unit ?? '').trim().toLowerCase() === 'ls';
+const isPlainNumber = (v) => { const t = String(v ?? '').trim(); return t === '' || /^\d+(\.\d+)?$/.test(t); };
+const isManualAmount = (qty, unit) => !isLumpSum(unit) && !isPlainNumber(qty);
+/** A typed amount: digits with up to 2 decimals -> "1234.50"; anything else -> null. */
+const money = (v) => { const t = String(v ?? '').trim().replace(/\.$/, ''); if (!/^\d{1,13}(\.\d{1,2})?$/.test(t)) return null; return fmt(toScaled(t, 2)); };
+module.exports = { lineAmount, totals, isManualAmount, money };

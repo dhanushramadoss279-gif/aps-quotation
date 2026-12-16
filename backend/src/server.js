@@ -12,6 +12,7 @@ const auth = require('./auth');
 const V = require('./validate');
 const Q = require('./quotations');
 const storage = require('./storage');
+const U = require('./uploads');
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const notFound = () => err(404, 'Quotation not found.');
@@ -28,6 +29,21 @@ const receivePdf = (req, res, next) => pdfUpload(req, res, (e) => {
   if (e instanceof multer.MulterError) return next(err(400, 'Upload one PDF in the field "pdf" (and at most the three text fields).'));
   next(e);
 });
+// "Add quotation" file: one file in the field "file", at most 10 MB: PDF, Word, PowerPoint or Excel. Only the name's
+// extension is looked at here (never the browser's MIME type); the content is checked against it by uploads.detect.
+const docUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: U.UPLOAD_MAX, files: 1, fields: 5, parts: 6, fieldSize: 2048 },
+  fileFilter: (_req, file, cb) => { try { U.checkName(file.originalname); cb(null, true); } catch (e) { cb(e, false); } } }).single('file');
+const receiveDoc = (req, res, next) => docUpload(req, res, (e) => {
+  if (!e) return next();
+  if (e.code === 'LIMIT_FILE_SIZE') return next(err(413, 'The file is too large (max 10 MB).'));
+  if (e instanceof multer.MulterError) return next(err(400, 'Upload one file in the field "file" (and at most the three text fields).'));
+  next(e);
+});
+/** The file from receiveDoc: present, and its content matches its extension. { buffer, ext, type, mime } */
+const docFile = (req) => {
+  if (!req.file) throw err(400, 'Upload one file in the field "file".');
+  return { buffer: req.file.buffer, ...U.detect(req.file.originalname, req.file.buffer) };
+};
 /** The uploaded PDF from receivePdf, checked: present and really a PDF. */
 const pdfFile = (req) => {
   if (!req.file) throw err(400, 'Upload one PDF in the field "pdf".');
@@ -119,10 +135,11 @@ function createApp() {
     const [total, page] = await Promise.all([store.total(), store.list({ q, limit, cursor })]);
     res.json({ total, rows: page.rows.map(Q.rowToApi), nextCursor: page.nextCursor });
   }));
-  // "Add quotation": an existing PDF with its number, company and project. Any logged-in user may add one.
-  app.post('/api/quotations/upload', writeLimit, receivePdf, wrap(async (req, res) => {
-    const pdf = pdfFile(req);
-    res.status(201).json(await Q.addUploaded(Q.uploadFields(req.body), pdf));
+  // "Add quotation": an existing PDF, Word, PowerPoint or Excel file with its number, company and project.
+  // Any logged-in user may add one.
+  app.post('/api/quotations/upload', writeLimit, receiveDoc, wrap(async (req, res) => {
+    const file = docFile(req);
+    res.status(201).json(await Q.addUploaded(Q.uploadFields(req.body), file));
   }));
   // Rebuilds quotations that are missing in MongoDB from the Q-*.json copies in Google Drive.
   app.post('/api/quotations/restore-from-drive', writeLimit, wrap(async (_req, res) => res.json(await Q.restoreFromDrive())));
@@ -168,6 +185,7 @@ function createApp() {
     const doc = await store.get(idParam(req));
     if (!doc) throw notFound();
     if (!doc.pdfFileId || doc.pdfStatus !== 'ok') throw err(404, 'The PDF of this quotation is not in Google Drive yet.');
+    if (doc.source === 'upload' && Q.fileKind(doc).fileExt !== 'pdf') throw err(400, 'This quotation is not a PDF; download the file instead.');
     try {
       await sendDriveFile(res, doc.pdfFileId, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${Q.pdfName(doc.refNumber)}"`, 'Cache-Control': 'private, no-store' });
     } catch (e) {
@@ -175,6 +193,19 @@ function createApp() {
         await store.patch(doc._id, { $set: { pdfStatus: 'pending', pdfMessage: 'The PDF was missing in Google Drive. Upload it again.' } });
         throw err(404, 'The PDF is missing in Google Drive. Open the quotation and upload it again.');
       }
+      throw e;
+    }
+  }));
+  // An added file (any type) as a download: never shown inline, the browser must not guess its type.
+  app.get('/api/quotations/:id/file', wrap(async (req, res) => {
+    const doc = await store.get(idParam(req));
+    if (!doc) throw notFound();
+    if (doc.source !== 'upload' || !doc.pdfFileId) throw err(404, 'This quotation has no added file.');
+    const { fileExt } = Q.fileKind(doc);
+    try {
+      await sendDriveFile(res, doc.pdfFileId, { 'Content-Type': U.mimeOf(fileExt), 'Content-Disposition': `attachment; filename="${Q.uploadName(doc.refNumber, fileExt)}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' });
+    } catch (e) {
+      if (storage.isNotFound(e)) throw err(404, 'The file is missing in Google Drive.');
       throw e;
     }
   }));

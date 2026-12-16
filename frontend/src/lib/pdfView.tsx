@@ -13,12 +13,18 @@ export async function uploadPdfToDrive(id: string, q: Quotation, blob = pdfBlob(
 export function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
+/** true for an added Word, PowerPoint or Excel file: browsers cannot show it, so it is downloaded. */
+export const isDownloadOnly = (row: Pick<Row, 'source' | 'fileType'>) => row.source === 'upload' && !!row.fileType && row.fileType !== 'pdf';
+/** Downloads an added file under its own name (Q-<no>.docx ...). */
+export async function downloadFile(row: Pick<Row, '_id' | 'refNumber'>) { const f = await api.file(row._id, row.refNumber); saveBlob(f.blob, f.name); }
 /**
  * Opens a quotation's PDF in a new tab: the copy in Google Drive when it is there, otherwise one built from the saved data.
- * An added PDF ("upload") exists only in Drive, so there is nothing to fall back to.
+ * An added PDF ("upload") exists only in Drive, so there is nothing to fall back to. An added Word, PowerPoint or Excel
+ * file is downloaded instead (browsers cannot show it).
  * The tab is opened at once (inside the click) so pop-up blockers allow it, then pointed at the PDF.
  */
-export async function openPdf(row: Pick<Row, '_id' | 'pdfStatus' | 'source'>): Promise<string | null> {
+export async function openPdf(row: Pick<Row, '_id' | 'pdfStatus' | 'source' | 'fileType' | 'refNumber'>): Promise<string | null> {
+  if (isDownloadOnly(row)) { await downloadFile(row); return null; }
   const w = window.open('', '_blank');
   let note: string | null = null; let blob: Blob;
   try {

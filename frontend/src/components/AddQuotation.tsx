@@ -7,12 +7,18 @@ const MAX = 10 * 1024 * 1024;
 const LIMITS: Record<keyof UploadFields, number> = { refNumber: 40, companyName: 200, projectName: 200 };
 const LABELS: Record<keyof UploadFields, string> = { refNumber: 'Quotation number', companyName: 'Company name', projectName: 'Project name' };
 const EMPTY: UploadFields = { refNumber: '', companyName: '', projectName: '' };
+// Kinds of file that can be added (checked again on the server, by extension and content). Macro files are refused.
+const KINDS: Record<string, string> = { pdf: 'PDF', docx: 'Word', doc: 'Word', pptx: 'PowerPoint', ppt: 'PowerPoint', xlsx: 'Excel', xls: 'Excel' };
+const ACCEPT = Object.keys(KINDS).map((e) => '.' + e).join(',');
+const MACRO = /\.(docm|dotm|pptm|potm|ppsm|sldm|xlsm|xltm|xlam|ppam)$/i;
+const extOf = (name: string) => /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase() ?? '';
 const size = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /**
- * "Add quotation": an existing PDF from this computer with its number, company and project.
- * Choosing the PDF reads its text in the browser and fills the fields as suggestions; a field the user has typed in
- * is never overwritten. Nothing is saved until Save.
+ * "Add quotation": an existing PDF, Word, PowerPoint or Excel file from this computer with its number, company and project.
+ * Choosing a PDF, .docx or .pptx reads its text in the browser and fills the fields as suggestions; a field the user
+ * has typed in is never overwritten. Other files (.doc, .ppt, .xls, .xlsx) are not read: the fields are typed.
+ * Nothing is saved until Save.
  */
 export default function AddQuotation({ onClose, onSaved }: { onClose: () => void; onSaved: (refNumber: string) => void }) {
   const toast = useToast();
@@ -24,20 +30,27 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
   const choose = async (picked: File | undefined) => {
     const id = ++readId.current; setNote(null);
     if (!picked) { setFile(null); return; }
-    if (!/\.pdf$/i.test(picked.name) && picked.type !== 'application/pdf') { setFile(null); setNote({ kind: 'error', text: 'Choose a PDF file (.pdf).' }); return; }
-    if (picked.size > MAX) { setFile(null); setNote({ kind: 'error', text: `This PDF is ${size(picked.size)}; the limit is 10 MB.` }); return; }
-    setFile(picked); setReading(true);
+    const ext = extOf(picked.name);
+    if (MACRO.test(picked.name)) { setFile(null); setNote({ kind: 'error', text: `Files with macros (.${ext}) are not allowed. Save it as .docx, .pptx or .xlsx (or as a PDF) and add that.` }); return; }
+    if (!KINDS[ext]) { setFile(null); setNote({ kind: 'error', text: 'Choose a PDF, Word (.docx, .doc), PowerPoint (.pptx, .ppt) or Excel (.xlsx, .xls) file.' }); return; }
+    if (picked.size > MAX) { setFile(null); setNote({ kind: 'error', text: `This file is ${size(picked.size)}; the limit is 10 MB.` }); return; }
+    setFile(picked);
+    const kind = KINDS[ext];
+    if (ext !== 'pdf' && ext !== 'docx' && ext !== 'pptx') { // the text of these cannot be read reliably: no guessing
+      setReading(false); setNote({ kind: 'info', text: `The details cannot be read from a .${ext} file; please type them.` }); return;
+    }
+    setReading(true);
     let suggested: UploadFields = EMPTY; let text = '';
     try {
-      const { readPdfFields } = await import('../lib/pdfText'); // pdf.js is loaded only here
-      const r = await readPdfFields(picked);
+      // The readers are loaded only here: pdf.js for a PDF, the small ZIP/XML reader for Word and PowerPoint.
+      const r = ext === 'pdf' ? await (await import('../lib/pdfText')).readPdfFields(picked) : await (await import('../lib/officeText')).readOfficeFields(picked, ext);
       if (!r.hasText) text = 'No text found, please type the details.';
-      else { suggested = r.fields; if (!r.fields.refNumber || !r.fields.companyName || !r.fields.projectName) text = 'Some details were not found in the PDF; please type them.'; }
-    } catch { text = 'The text of this PDF could not be read; please type the details.'; }
+      else { suggested = r.fields; if (!r.fields.refNumber || !r.fields.companyName || !r.fields.projectName) text = `Some details were not found in the ${kind} file; please type them.`; }
+    } catch { text = `The text of this ${kind} file could not be read; please type the details.`; }
     if (id !== readId.current) return; // another file was chosen meanwhile
     setReading(false);
     setF((cur) => ({ refNumber: typed.current.refNumber ? cur.refNumber : suggested.refNumber, companyName: typed.current.companyName ? cur.companyName : suggested.companyName, projectName: typed.current.projectName ? cur.projectName : suggested.projectName }));
-    setNote(text ? { kind: 'info', text } : { kind: 'info', text: 'Filled in from the PDF. Please check the details before saving.' });
+    setNote(text ? { kind: 'info', text } : { kind: 'info', text: `Filled in from the ${kind} file. Please check the details before saving.` });
   };
   const edit = (k: keyof UploadFields, v: string) => { typed.current[k] = true; setF((cur) => ({ ...cur, [k]: v })); };
   const ready = !!file && !reading && (Object.keys(EMPTY) as (keyof UploadFields)[]).every((k) => f[k].trim());
@@ -55,9 +68,9 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
       <button className="btn btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
       <button className="btn btn-primary" disabled={!ready || busy} onClick={save}>{busy ? <Spinner /> : <Upload size={16} />}Save</button></>}>
       <div className="space-y-3 text-sm">
-        <p className="text-muted">Add an existing quotation PDF from this computer. It is stored in Google Drive and listed with the other quotations.</p>
-        <label className="block"><span className="label">PDF file (max 10 MB) *</span>
-          <input type="file" accept=".pdf,application/pdf" disabled={busy} className="block w-full text-sm text-muted file:mr-3 file:rounded-lg file:border file:border-line file:bg-panel file:text-ink file:px-3 file:py-1.5 file:text-sm file:font-semibold file:cursor-pointer" onChange={(e) => choose(e.target.files?.[0])} /></label>
+        <p className="text-muted">Add an existing quotation from this computer: a PDF, Word, PowerPoint or Excel file. It is stored in Google Drive and listed with the other quotations.</p>
+        <label className="block"><span className="label">File: PDF, Word, PowerPoint or Excel (max 10 MB) *</span>
+          <input type="file" accept={ACCEPT} disabled={busy} className="block w-full text-sm text-muted file:mr-3 file:rounded-lg file:border file:border-line file:bg-panel file:text-ink file:px-3 file:py-1.5 file:text-sm file:font-semibold file:cursor-pointer" onChange={(e) => choose(e.target.files?.[0])} /></label>
         {file && <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2"><FileText size={16} className="text-secondary shrink-0" />
           <span className="truncate flex-1" title={file.name}>{file.name}</span><span className="text-muted tabular-nums">{size(file.size)}</span>
           {reading && <span className="flex items-center gap-1 text-muted"><Spinner />Reading…</span>}</div>}

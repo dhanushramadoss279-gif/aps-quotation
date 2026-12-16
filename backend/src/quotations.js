@@ -6,18 +6,25 @@
 // decides between two saves of the same number), then the pictures and Q-<no>.json go to Drive. If Drive fails,
 // the uploaded files and the record are removed again and nothing is saved. The PDF is built in the browser and
 // uploaded afterwards (savePdf); until then pdfStatus is "pending".
-// An existing PDF added with "Add quotation" (addUploaded): the PDF and a small Q-<no>.json go to Drive first, then
-// the record; if the record cannot be saved, the two Drive files are deleted again.
+// An existing file added with "Add quotation" (addUploaded): a PDF, Word, PowerPoint or Excel file. The file (as
+// Q-<no>.<its extension>, with its content type) and a small Q-<no>.json go to Drive first, then the record; if the
+// record cannot be saved, the two Drive files are deleted again. The record keeps the file's Drive ID in pdfFileId
+// (as for PDFs), its kind in fileType (pdf | word | ppt | excel) and its extension in fileExt.
 const crypto = require('crypto');
 const storage = require('./storage');
 const store = require('./store');
 const V = require('./validate');
+const U = require('./uploads');
 
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const NOT_CONFIGURED = 'Google Drive is not configured on the server.';
 const safe = (no) => String(no).replace(/[^\w.-]+/g, '-').slice(0, 80) || 'quotation';
 const pdfName = (no) => `Q-${safe(no)}.pdf`;
 const jsonName = (no) => `Q-${safe(no)}.json`;
+/** Drive name of an added file: Q-<no>.<ext> (the extension of the file that was added). */
+const uploadName = (no, ext) => `Q-${safe(no)}.${U.TYPES[ext] ? ext : 'pdf'}`;
+/** Kind and extension of an added file; records saved before other kinds existed are PDFs. */
+const fileKind = (doc) => { const ext = U.TYPES[doc.fileExt] ? doc.fileExt : 'pdf'; return { fileType: U.typeOf(ext), fileExt: ext }; };
 const isDriveError = (e) => !!(e && (e.drive || e.notConfigured));
 const httpErr = (status, message) => Object.assign(new Error(message), { status, expose: true });
 const notConfigured = (what) => httpErr(503, `${NOT_CONFIGURED} ${what}`);
@@ -28,12 +35,13 @@ const discard = (ids) => Promise.allSettled(ids.filter(Boolean).map((id) => stor
 // ---------- what MongoDB keeps and what the API sends
 const INDEX = (q) => ({ refNumber: q.refNumber, date: q.date, customer: { name: q.customer.name }, projectName: q.projectName || '', grandTotal: q.grandTotal });
 const META = ['_id', 'refNumber', 'date', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfMessage', 'pdfSize', 'grandTotal', 'projectName'];
-/** The record as the API shows it: no Drive file IDs. */
+/** The record as the API shows it: no Drive file IDs. An added file also has fileType and fileExt. */
 function meta(doc) {
   const out = Object.fromEntries(META.filter((k) => doc[k] !== undefined).map((k) => [k, doc[k]]));
-  return { ...out, customer: { name: doc.customer?.name ?? '' }, source: doc.source === 'upload' ? 'upload' : 'app', pdfStatus: doc.pdfStatus === 'ok' ? 'ok' : 'pending' };
+  const upload = doc.source === 'upload';
+  return { ...out, customer: { name: doc.customer?.name ?? '' }, source: upload ? 'upload' : 'app', pdfStatus: doc.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(doc)) };
 }
-const rowToApi = (r) => ({ ...r, source: r.source === 'upload' ? 'upload' : 'app', pdfStatus: r.pdfStatus === 'ok' ? 'ok' : 'pending' });
+const rowToApi = (r) => { const { fileExt, fileType, ...rest } = r; const upload = r.source === 'upload'; return { ...rest, source: upload ? 'upload' : 'app', pdfStatus: r.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(r)) }; };
 /** Pictures as the API shows them ({ id, mime }; the content comes from the image endpoint). */
 const picRefs = (items) => (items || []).map((it) => ({ ...it, images: (it.images || []).map((p) => ({ id: String(p.id), mime: p.mime })) }));
 const INTERNAL = ['pdfFileId', 'jsonFileId', 'pictures', 'seq', 'sortKey', 'refKey', 'pdfSavedAt', '__v'];
@@ -52,7 +60,7 @@ function jsonFor(q) {
   return { format: 'aps-quotation', version: 1, quotation };
 }
 const uploadJson = (doc) => ({ format: 'aps-quotation', version: 1, kind: 'upload',
-  quotation: { _id: doc._id, refNumber: doc.refNumber, customer: { name: doc.customer.name }, projectName: doc.projectName, date: doc.date, createdAt: doc.createdAt, pdfSize: doc.pdfSize } });
+  quotation: { _id: doc._id, refNumber: doc.refNumber, customer: { name: doc.customer.name }, projectName: doc.projectName, date: doc.date, createdAt: doc.createdAt, pdfSize: doc.pdfSize, fileType: doc.fileType, fileExt: doc.fileExt } });
 const toBuffer = (obj) => Buffer.from(JSON.stringify(obj, null, 2));
 
 // ---------- save a quotation made in the app (new or a revision)
@@ -91,7 +99,7 @@ async function saveQuotation(data, { revisionOf } = {}) {
 
 /** The full quotation for the edit form and a PDF built in the browser: from Q-<no>.json in Drive. */
 async function loadQuotation(doc) {
-  if (doc.source === 'upload') throw httpErr(400, 'This is an uploaded PDF; it has no quotation data to edit.');
+  if (doc.source === 'upload') throw httpErr(400, `This is an uploaded ${U.NAMES[fileKind(doc).fileType]} file; it has no quotation data to edit.`);
   if (Array.isArray(doc.items)) return withMeta(doc, doc); // saved before this design: data still in MongoDB
   if (!doc.jsonFileId) throw httpErr(404, 'The data of this quotation is not in Google Drive.');
   let j;
@@ -113,7 +121,7 @@ async function loadQuotation(doc) {
 async function savePdf(id, pdf) {
   let doc = await store.get(id);
   if (!doc) throw httpErr(404, 'Quotation not found.');
-  if (doc.source === 'upload') throw httpErr(400, 'An uploaded PDF cannot be replaced.');
+  if (doc.source === 'upload') throw httpErr(400, 'An uploaded file cannot be replaced.');
   // Saved quotations never change, so a PDF already in Drive is kept (a repeated upload, e.g. after a lost answer, is a no-op).
   if (doc.pdfStatus === 'ok' && doc.pdfFileId) return { ok: true, doc, unchanged: true };
   try {
@@ -139,22 +147,25 @@ async function replaceOrPut(fileId, name, data, mime) {
   return storage.put(name, data, mime);
 }
 
-// ---------- an existing PDF added with "Add quotation"
+// ---------- an existing file added with "Add quotation"
 /** Text from the form: trimmed, required, limited. */
 function uploadFields(b = {}) {
   const field = (v, max, label) => V.str(typeof v === 'string' ? v.trim() : '', max, label, { required: true });
   return { refNumber: field(b.refNumber, 40, 'Quotation number'), companyName: field(b.companyName, 200, 'Company name'), projectName: field(b.projectName, 200, 'Project name') };
 }
-/** Stores the PDF and its JSON copy in Drive, then the record. Nothing is left behind when a step fails. */
-async function addUploaded(fields, pdf) {
+/**
+ * Stores the added file and its JSON copy in Drive, then the record. Nothing is left behind when a step fails.
+ * file: { buffer, ext, type, mime } from uploads.detect (already checked).
+ */
+async function addUploaded(fields, file) {
   if (await store.exists({ refNumber: fields.refNumber })) throw httpErr(409, `Quotation number ${fields.refNumber} already exists. Use another number.`);
-  if (!storage.configured()) throw notConfigured('The PDF was not saved.');
+  if (!storage.configured()) throw notConfigured('The file was not saved.');
   const now = new Date().toISOString();
   const doc = { _id: crypto.randomUUID(), refNumber: fields.refNumber, customer: { name: fields.companyName }, projectName: fields.projectName, date: now.slice(0, 10),
-    createdAt: now, updatedAt: now, source: 'upload', pdfSize: pdf.length, pdfStatus: 'ok' };
+    createdAt: now, updatedAt: now, source: 'upload', pdfSize: file.buffer.length, pdfStatus: 'ok', fileType: file.type, fileExt: file.ext };
   const uploaded = [];
   try {
-    uploaded.push(doc.pdfFileId = await storage.put(pdfName(doc.refNumber), pdf, 'application/pdf'));
+    uploaded.push(doc.pdfFileId = await storage.put(uploadName(doc.refNumber, file.ext), file.buffer, file.mime));
     uploaded.push(doc.jsonFileId = await storage.put(jsonName(doc.refNumber), toBuffer(uploadJson(doc)), 'application/json'));
   } catch (e) { await discard(uploaded); throw isDriveError(e) ? nothingSaved(e) : e; }
   try { return meta(await store.insertRaw(doc)); }
@@ -191,8 +202,10 @@ function fromJson(j) {
   if (j.kind === 'upload') {
     const f = uploadFields({ refNumber: src.refNumber, companyName: src.customer?.name, projectName: src.projectName });
     const createdAt = iso(src.createdAt);
+    const ext = src.fileExt === undefined ? 'pdf' : String(src.fileExt);
+    if (!U.TYPES[ext]) throw new V.ValidationError(`file type .${ext.slice(0, 10)} is not allowed`);
     return { _id: src._id, refNumber: f.refNumber, customer: { name: f.companyName }, projectName: f.projectName, date: /^\d{4}-\d{2}-\d{2}$/.test(src.date) ? src.date : createdAt.slice(0, 10),
-      createdAt, updatedAt: createdAt, source: 'upload', ...(Number.isFinite(src.pdfSize) && { pdfSize: src.pdfSize }) };
+      createdAt, updatedAt: createdAt, source: 'upload', fileType: U.typeOf(ext), fileExt: ext, ...(Number.isFinite(src.pdfSize) && { pdfSize: src.pdfSize }) };
   }
   const items = Array.isArray(src.items) ? src.items : [];
   const data = V.quotation({ ...src, items: items.map((it) => ({ ...it, images: [] })) }, null);
@@ -218,8 +231,9 @@ async function restoreFromDrive() {
     try {
       const doc = fromJson(JSON.parse((await storage.getBuffer(f.id)).toString('utf8')));
       if (await store.exists({ $or: [{ _id: doc._id }, { refNumber: doc.refNumber }] })) { result.skipped++; continue; }
-      const pdf = byName.get(pdfName(doc.refNumber));
-      if (doc.source === 'upload' && !pdf) throw new V.ValidationError(`its PDF ${pdfName(doc.refNumber)} is not in the Drive folder`);
+      const fileName = doc.source === 'upload' ? uploadName(doc.refNumber, doc.fileExt) : pdfName(doc.refNumber);
+      const pdf = byName.get(fileName);
+      if (doc.source === 'upload' && !pdf) throw new V.ValidationError(`its file ${fileName} is not in the Drive folder`);
       await store.insertRaw({ ...doc, jsonFileId: f.id, ...(pdf ? { pdfFileId: pdf.id, pdfStatus: 'ok' } : { pdfStatus: 'pending', pdfMessage: 'Restored from Google Drive without a PDF.' }) });
       result.restored.push(doc.refNumber);
     } catch (e) {
@@ -231,4 +245,4 @@ async function restoreFromDrive() {
   return result;
 }
 
-module.exports = { meta, rowToApi, saveQuotation, loadQuotation, savePdf, uploadFields, addUploaded, findPicture, fileIds, removeFiles, restoreFromDrive, fromJson, jsonFor, pdfName, jsonName, NOT_CONFIGURED };
+module.exports = { meta, rowToApi, saveQuotation, loadQuotation, savePdf, uploadFields, addUploaded, findPicture, fileIds, removeFiles, restoreFromDrive, fromJson, jsonFor, pdfName, jsonName, uploadName, fileKind, NOT_CONFIGURED };

@@ -27,7 +27,8 @@ const Setting = mongoose.model('Setting', new Schema({ _id: String, company: Obj
 // (items, notes, company details), its PDF and its pictures live in Google Drive (Q-<no>.json, Q-<no>.pdf, pictures).
 //   refNumber, customer.name (the company), projectName, date, createdAt, updatedAt, grandTotal (app quotations),
 //   source ("app" | "upload"), revisionOf + baseNo (revisions), pdfStatus ("ok" | "pending"), pdfMessage,
-//   pdfFileId, jsonFileId, pictures [{ id, mime, fileId }], pdfSize (uploaded PDFs),
+//   pdfFileId, jsonFileId, pictures [{ id, mime, fileId }], pdfSize (uploaded files), fileType + fileExt (uploaded files:
+//   pdf | word | ppt | excel and the extension; none = an uploaded PDF),
 //   seq (creation order, tie-break), sortKey (natural number order), refKey (lower-case number, for prefix search).
 // Quotations saved before this design may still hold their full data (items, notes, ...); they are read as they are.
 // The unique index on refNumber (the quotation number) is managed in ensureRefIndex(), not here.
@@ -145,7 +146,7 @@ async function insert(data) {
 }
 
 // ---------- list: newest first, or (with a search term) natural number order; paged with a cursor
-const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, seq: 1, sortKey: 1 };
+const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, fileType: 1, fileExt: 1, seq: 1, sortKey: 1 };
 const ORDER = {
   newest: [['createdAt', -1], ['seq', -1]],
   number: [['sortKey', 1], ['createdAt', 1], ['seq', 1]],
@@ -230,7 +231,7 @@ module.exports = {
     if (!isId(sourceId)) return null; await db();
     const src = await Quotation.findById(sourceId, { refNumber: 1, baseNo: 1, source: 1 }).lean();
     if (!src) return null;
-    if (src.source === 'upload') throw Object.assign(new Error('An uploaded PDF cannot be edited.'), { status: 400 });
+    if (src.source === 'upload') throw Object.assign(new Error('An uploaded file cannot be edited.'), { status: 400 });
     const baseNo = R.baseOf(src.refNumber);
     for (let attempt = 0; attempt < 8; attempt++) {
       const refNumber = await nextRevisionNo(baseNo);
@@ -244,7 +245,7 @@ module.exports = {
     if (!isId(id)) return null; await db();
     const src = await Quotation.findById(id, { refNumber: 1, source: 1 }).lean();
     if (!src) return null;
-    if (src.source === 'upload') throw Object.assign(new Error('An uploaded PDF cannot be edited.'), { status: 400 });
+    if (src.source === 'upload') throw Object.assign(new Error('An uploaded file cannot be edited.'), { status: 400 });
     const baseNo = R.baseOf(src.refNumber);
     return { baseNo, refNumber: await nextRevisionNo(baseNo) };
   },

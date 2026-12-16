@@ -218,22 +218,59 @@ test('PDF upload: only application/pdf with a %PDF header, max 10 MB (checked be
   assert.equal((await fetch(base + `/api/quotations/${id}/data`)).status, 401);
 }));
 
-test('Add quotation upload: only application/pdf with a %PDF header, max 10 MB, all three fields (checked before the database)', async () => withServer(async (base) => {
+test('Add quotation upload: PDF, Word, PowerPoint and Excel by extension AND header; macro files, wrong headers, other types and >10 MB refused (checked before the database)', async () => withServer(async (base) => {
   const { token: userTok } = await (await login(base, 'staff', 'user-pass-456')).json(); // a normal user may add
   const fields = { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project' };
-  const add = (blob, f = fields, tok = userTok) => { const fd = new FormData(); for (const [k, v] of Object.entries(f)) fd.append(k, v); if (blob) fd.append('pdf', blob, 'q.pdf'); return fetch(`${base}/api/quotations/upload`, { method: 'POST', headers: tok ? { authorization: 'Bearer ' + tok } : {}, body: fd }); };
+  const add = (buf, name = 'q.pdf', f = fields, tok = userTok, type = 'application/octet-stream') => { const fd = new FormData(); for (const [k, v] of Object.entries(f)) fd.append(k, v); if (buf) fd.append('file', new Blob([buf], { type }), name); return fetch(`${base}/api/quotations/upload`, { method: 'POST', headers: tok ? { authorization: 'Bearer ' + tok } : {}, body: fd }); };
   const msg = async (r) => (await r.json()).message;
-  const pdf = (extra = '') => new Blob(['%PDF-1.4\n' + extra + '%%EOF'], { type: 'application/pdf' });
-  let r = await add(new Blob(['%PDF-1.4'], { type: 'text/plain' })); assert.equal(r.status, 400); assert.match(await msg(r), /application\/pdf/);
-  r = await add(new Blob(['<html>not a pdf'], { type: 'application/pdf' })); assert.equal(r.status, 400); assert.match(await msg(r), /%PDF/);
-  r = await add(new Blob([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(10 * 1024 * 1024)])], { type: 'application/pdf' })); assert.equal(r.status, 413); assert.match(await msg(r), /10 MB/);
+  const PK = Buffer.from([0x50, 0x4b, 0x03, 0x04]); const OLE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  const zip = (part, extra = '') => Buffer.concat([PK, Buffer.from(`..${part}..${extra}`)]);
+  const pdf = (extra = '') => Buffer.from('%PDF-1.4\n' + extra + '%%EOF');
+  // accepted (whatever MIME type the browser sends): only now the (missing) database is needed -> 503
+  const good = [['q.pdf', pdf()], ['q.docx', zip('word/document.xml')], ['q.DOC', Buffer.concat([OLE, Buffer.from('x')])], ['q.pptx', zip('ppt/presentation.xml')],
+    ['q.ppt', Buffer.concat([OLE, Buffer.from('x')])], ['q.xlsx', zip('xl/workbook.xml')], ['q.xls', Buffer.concat([OLE, Buffer.from('x')])]];
+  for (const [name, buf] of good) { const r = await add(buf, name, fields, userTok, 'text/plain'); assert.equal(r.status, 503, name); }
+  // macro files: refused by name, and a renamed macro file by its macro part
+  for (const name of ['q.docm', 'q.pptm', 'q.xlsm', 'q.XLSM']) { const r = await add(zip('word/document.xml'), name); assert.equal(r.status, 400, name); assert.match(await msg(r), /macros/); }
+  let r = await add(zip('word/document.xml', 'word/vbaProject.bin'), 'q.docx'); assert.equal(r.status, 400); assert.match(await msg(r), /macros/);
+  r = await add(Buffer.concat([OLE, Buffer.from('_VBA_PROJECT_CUR', 'utf16le')]), 'q.xls'); assert.equal(r.status, 400); assert.match(await msg(r), /macros/);
+  // wrong header for the extension (also a PDF renamed .docx, a .docx renamed .xlsx, a ZIP that is no Office file)
+  for (const [name, buf] of [['q.pdf', Buffer.from('<html>not a pdf')], ['q.docx', pdf()], ['q.xlsx', zip('word/document.xml')], ['q.pptx', zip('other.txt')], ['q.doc', zip('word/document.xml')], ['q.xls', pdf()]]) {
+    r = await add(buf, name); assert.equal(r.status, 400, name); assert.match(await msg(r), /%PDF|does not match/, name);
+  }
+  // other types and names without an extension
+  for (const name of ['q.txt', 'q.html', 'q.exe', 'q.zip', 'q.rtf', 'q.odt', 'q', 'q.pdf.exe']) { r = await add(pdf(), name); assert.equal(r.status, 400, name); assert.match(await msg(r), /Only PDF, Word/, name); }
+  // too large (any type)
+  for (const name of ['q.pdf', 'q.docx']) { r = await add(Buffer.concat([name.endsWith('pdf') ? pdf() : zip('word/document.xml'), Buffer.alloc(10 * 1024 * 1024)]), name); assert.equal(r.status, 413, name); assert.match(await msg(r), /10 MB/); }
+  r = await add(Buffer.alloc(0), 'q.docx'); assert.equal(r.status, 400);
   r = await add(null); assert.equal(r.status, 400);
-  for (const k of Object.keys(fields)) { r = await add(pdf(), { ...fields, [k]: '   ' }); assert.equal(r.status, 400, k); assert.match(await msg(r), /required/); }
-  r = await add(pdf(), { ...fields, refNumber: 'x'.repeat(41) }); assert.equal(r.status, 400); assert.match(await msg(r), /too long/);
-  r = await add(pdf(), { ...fields, refNumber: 'x'.repeat(3000) }); assert.equal(r.status, 400); // over the multipart field limit
-  assert.equal((await add(pdf(), fields, '')).status, 401); // behind the login
-  r = await add(pdf()); assert.equal(r.status, 503); // valid: only now the (missing) database is needed
+  for (const k of Object.keys(fields)) { r = await add(pdf(), 'q.pdf', { ...fields, [k]: '   ' }); assert.equal(r.status, 400, k); assert.match(await msg(r), /required/); }
+  r = await add(pdf(), 'q.pdf', { ...fields, refNumber: 'x'.repeat(41) }); assert.equal(r.status, 400); assert.match(await msg(r), /too long/);
+  r = await add(pdf(), 'q.pdf', { ...fields, refNumber: 'x'.repeat(3000) }); assert.equal(r.status, 400); // over the multipart field limit
+  assert.equal((await add(pdf(), 'q.pdf', fields, '')).status, 401); // behind the login
+  for (const p of ['/api/quotations/11111111-2222-3333-4444-555555555555/file']) assert.equal((await fetch(base + p)).status, 401, p);
 }));
+
+test('size rows, quantity text and the amount rule (validation)', () => {
+  const item = (it) => V.quotation({ ...good(), items: [{ rate: '0', ...it }] }, null).items[0];
+  // rows: trimmed, empty rows dropped, at most 40, one line each, max 120 characters; an old single size becomes row a) unchanged
+  assert.deepEqual(item({ sizes: [' 10X10 ', '', '50x50', ' '] }).sizes, ['10X10', '50x50']);
+  assert.deepEqual(item({ size: '10 X 10 (sq ft)' }).sizes, ['10 X 10 (sq ft)']); assert.equal(item({ size: 'x' }).size, undefined);
+  assert.deepEqual(item({}).sizes, []); assert.equal(item({ sizes: Array(40).fill('a') }).sizes.length, 40);
+  for (const bad of [{ sizes: Array(41).fill('a') }, { sizes: 'a' }, { sizes: ['a\nb'] }, { sizes: ['x'.repeat(121)] }, { sizes: [{ a: 1 }] }]) assert.throws(() => item(bad), V.ValidationError, JSON.stringify(bad).slice(0, 40));
+  // quantity: plain text, trimmed, max 40, one line
+  assert.equal(item({ qty: ' 2 sets ' }).qty, '2 sets');
+  for (const bad of [{ qty: 'x'.repeat(41) }, { qty: 'a\tb' }, { unit: 'x'.repeat(21) }]) assert.throws(() => item(bad), V.ValidationError);
+  // a plain number is calculated exactly as before (a sent amount is ignored); Ls = rate
+  assert.equal(item({ qty: '475', unit: 'kgs', rate: '160', amount: '1' }).amount, '76000.00');
+  assert.equal(item({ qty: '2 sets', unit: 'Ls', rate: '2000', amount: '5' }).amount, '2000.00');
+  // text: the typed amount is used (2 decimals; empty = 0.00), and the totals add it up
+  assert.equal(item({ qty: '2 sets', unit: 'Nos', rate: '100', amount: '1234.5' }).amount, '1234.50');
+  assert.equal(item({ qty: 'As per drawing', amount: '' }).amount, '0.00');
+  for (const amount of ['abc', '1.234', '-5', '1e5']) assert.throws(() => item({ qty: '2 sets', amount }), V.ValidationError, amount);
+  const q = V.quotation({ ...good(), gstPercent: '18', items: [{ qty: '10', unit: 'kgs', rate: '100' }, { qty: '1 lot', amount: '500.25' }] }, null);
+  assert.deepEqual([q.subtotal, q.gstAmount, q.grandTotal], ['1500.25', '270.05', '1770.30']);
+});
 
 test('public /privacy page: served by the SPA fallback without login (needs a frontend build)', async (t) => {
   const dist = require('path').join(__dirname, '..', '..', 'frontend', 'dist', 'index.html');

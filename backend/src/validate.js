@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('crypto');
-const { lineAmount, totals } = require('./money');
+const { lineAmount, totals, isManualAmount, money } = require('./money');
 class ValidationError extends Error { constructor(msg) { super(msg); this.status = 400; } }
 
 const str = (v, max, label, { required = false } = {}) => {
@@ -31,6 +31,23 @@ function picture(v, label) {
   if (!magicOk(m[1], bytes)) throw new ValidationError(`${label} is not a valid ${m[1].slice(6).toUpperCase()} picture.`);
   return { mime: m[1], bytes };
 }
+// Plain text from a one-line box: no control characters (also no line breaks), trimmed, limited.
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const line = (v, max, label) => {
+  if (v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number') throw new ValidationError(`${label} must be text.`);
+  const t = str(v, max, label).trim();
+  if (CONTROL.test(t)) throw new ValidationError(`${label} must be one line of plain text.`);
+  return t;
+};
+// Size rows a), b), c) ...: at most 40, each one line of at most 120 characters; empty rows are dropped.
+// A quotation saved before the rows existed has one "size" string: it becomes row a) as it is.
+const MAX_SIZES = 40, SIZE_MAX = 120;
+function sizes(it, n) {
+  const list = Array.isArray(it.sizes) ? it.sizes : it.sizes === undefined || it.sizes === null ? (typeof it.size === 'string' ? [it.size] : []) : null;
+  if (!list) throw new ValidationError(`Item ${n} sizes must be a list.`);
+  if (list.length > MAX_SIZES) throw new ValidationError(`Item ${n}: at most ${MAX_SIZES} size rows.`);
+  return list.map((v, k) => line(v, SIZE_MAX, `Item ${n} size row ${k + 1}`)).filter(Boolean);
+}
 const num = (v, label) => { const t = String(v ?? '').trim(); if (t !== '' && !/^\d+(\.\d+)?$/.test(t)) throw new ValidationError(`${label} must be a positive number.`); return t; };
 
 /** A new picture from the browser (a data URL), checked and turned into bytes for the upload to Drive: { id, mime, bytes }. */
@@ -59,12 +76,17 @@ function quotation(b, companySnapshot) {
     if (images.length > 3) throw new ValidationError(`Item ${n}: at most 3 images.`);
     const out = {
       workTitle: str(it.workTitle, 200, `Item ${n} title`), materialName: str(it.materialName, 120, `Item ${n} material`), grade: str(it.grade, 80, `Item ${n} grade`),
-      thickness: str(it.thickness, 80, `Item ${n} thickness`), size: str(it.size, 120, `Item ${n} size`), finish: str(it.finish, 120, `Item ${n} finish`),
+      thickness: str(it.thickness, 80, `Item ${n} thickness`), sizes: sizes(it, n), finish: str(it.finish, 120, `Item ${n} finish`),
       description: str(it.description, 3000, `Item ${n} description`), materialsHeading: it.materialsHeading !== false, specHeading: it.specHeading !== false,
       listStyle: ['number', 'alpha', 'none'].includes(it.listStyle) ? it.listStyle : 'number', specification: str(it.specification, 3000, `Item ${n} specification`),
-      images: images.map((x, k) => newPicture(x, `Item ${n} picture ${k + 1}`)), qty: num(it.qty, `Item ${n} quantity`), unit: str(it.unit, 20, `Item ${n} unit`), rate: num(it.rate, `Item ${n} rate`),
+      images: images.map((x, k) => newPicture(x, `Item ${n} picture ${k + 1}`)), qty: line(it.qty, 40, `Item ${n} quantity`), unit: line(it.unit, 20, `Item ${n} unit`), rate: num(it.rate, `Item ${n} rate`),
     };
-    out.amount = lineAmount(out.qty, out.rate, out.unit);
+    // A plain-number quantity (or a lump sum) is calculated here, whatever the browser sent; any other quantity
+    // ("2 sets") cannot be, so the amount typed by hand is used (empty = 0.00).
+    if (isManualAmount(out.qty, out.unit)) {
+      out.amount = String(it.amount ?? '').trim() === '' ? '0.00' : money(it.amount);
+      if (out.amount === null) throw new ValidationError(`Item ${n}: the amount must be a number with at most 2 decimals.`);
+    } else out.amount = lineAmount(out.qty, out.rate, out.unit);
     if (out.amount === null) throw new ValidationError(`Item ${n}: quantity or rate is invalid.`);
     return out;
   });
@@ -78,4 +100,4 @@ function quotation(b, companySnapshot) {
     items, gstPercent, notes: str(b.notes, 4000, 'Notes'), company: companySnapshot, ...t,
   };
 }
-module.exports = { ValidationError, company, quotation, str, picture, PICTURE_MIMES, PICTURE_MAX };
+module.exports = { ValidationError, company, quotation, str, picture, PICTURE_MIMES, PICTURE_MAX, MAX_SIZES, SIZE_MAX };

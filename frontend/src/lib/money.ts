@@ -20,6 +20,21 @@ export function lineAmount(qty: string, rate: string, unit?: string): string {
   return fmtPaise((prod + SCALE_Q / 2n) / SCALE_Q);
 }
 const toPaise = (s: string) => toScaled(s, 2) ?? 0n;
+
+// ---------- the amount of one item
+// Quantity is free text. A plain number (or nothing) is multiplied by the rate exactly as before; a lump sum (unit "Ls")
+// is the rate. Any other quantity ("2 sets", "As per drawing") cannot be calculated, so the amount is typed by hand.
+export const isLumpSum = (unit: string) => (unit ?? '').trim().toLowerCase() === 'ls';
+/** true when the amount is typed by hand (the quantity is not a plain number and the item is not a lump sum). */
+export const isManualAmount = (it: { qty: string; unit: string }) => !isLumpSum(it.unit) && !isNumberText(it.qty ?? '');
+/** A money value typed by hand: digits with up to 2 decimals. */
+export const isMoneyText = (v: string) => /^\d{1,13}(\.\d{0,2})?$/.test((v ?? '').trim());
+/** The amount of an item as a string with 2 decimals: calculated, or the typed amount (invalid or empty = 0.00). */
+export function itemAmount(it: { qty: string; unit: string; rate: string; amount: string }): string {
+  if (!isManualAmount(it)) return lineAmount(it.qty, it.rate, it.unit);
+  const t = (it.amount ?? '').trim();
+  return isMoneyText(t) ? fmtPaise(toScaled(t.endsWith('.') ? t.slice(0, -1) : t, 2) ?? 0n) : '0.00';
+}
 export function totals(amounts: string[], gstPercent: string) {
   const sub = amounts.reduce((t, a) => t + toPaise(a), 0n);
   const g = toScaled(gstPercent, 2) ?? 0n; // percent x100

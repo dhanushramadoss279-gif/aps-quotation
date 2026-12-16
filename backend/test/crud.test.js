@@ -63,10 +63,15 @@ const putPdf = (id, buf) => { const fd = new FormData(); fd.append('pdf', new Bl
 const bytes = async (r) => Buffer.from(await r.arrayBuffer());
 const j = (m, p, b) => fetch(base + p, { method: m, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
 const body = (o = {}) => ({ refNumber: 'VA096', date: '2026-11-30', customer: { name: 'JAYANT', address: 'Blr', mobile: '9' }, gstPercent: '0', notes: 'n', items: [{ qty: '475', unit: 'kgs', rate: '160', materialName: 'MS Pipe' }, { qty: '', unit: 'Ls', rate: '20000' }], ...o });
-const addPdf = (pdf, f, tok = token) => { const fd = new FormData(); for (const [k, v] of Object.entries(f)) fd.append(k, v); if (pdf) fd.append('pdf', new Blob([pdf], { type: 'application/pdf' }), 'old.pdf'); return fetch(base + '/quotations/upload', { method: 'POST', headers: { authorization: 'Bearer ' + tok }, body: fd }); };
+/** "Add quotation" with any file: the name decides the type (the browser's MIME type is not used by the server). */
+const addFile = (buf, name, f, tok = token, type = 'application/octet-stream') => { const fd = new FormData(); for (const [k, v] of Object.entries(f)) fd.append(k, v); if (buf) fd.append('file', new Blob([buf], { type }), name); return fetch(base + '/quotations/upload', { method: 'POST', headers: { authorization: 'Bearer ' + tok }, body: fd }); };
+const addPdf = (pdf, f, tok = token) => addFile(pdf, 'old.pdf', f, tok, 'application/pdf');
+// Smallest files the server accepts as Word / PowerPoint / Excel: the right header and the main part's name inside.
+const ZIP_DOC = (part, t = '') => Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(`....${part}....${t}`)]);
+const OLE_DOC = (t = '') => Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('....' + t)]);
 const data = async (id) => (await j('GET', `/quotations/${id}/data`)).json();
 // What a MongoDB record of a quotation may contain: only searchable data, state and Drive file IDs.
-const RECORD_FIELDS = new Set(['_id', 'refNumber', 'date', 'customer', 'projectName', 'grandTotal', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfStatus', 'pdfMessage', 'pdfSavedAt', 'pdfFileId', 'jsonFileId', 'pictures', 'pdfSize', 'seq', 'sortKey', 'refKey', '__v']);
+const RECORD_FIELDS = new Set(['_id', 'refNumber', 'date', 'customer', 'projectName', 'grandTotal', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfStatus', 'pdfMessage', 'pdfSavedAt', 'pdfFileId', 'jsonFileId', 'pictures', 'pdfSize', 'fileType', 'fileExt', 'seq', 'sortKey', 'refKey', '__v']);
 const assertSlim = (rec) => { for (const k of Object.keys(rec)) assert.ok(RECORD_FIELDS.has(k), 'unexpected field in MongoDB: ' + k); assert.deepEqual(Object.keys(rec.customer), ['name']); };
 const az = (names) => [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 
@@ -373,7 +378,7 @@ test('Add quotation (existing PDF): saved to Drive with its JSON, listed, search
   const pdf = await raw('GET', `/quotations/${up._id}/pdf`); assert.equal(pdf.status, 200); assert.ok((await bytes(pdf)).equals(PDF('AR101')));
   // no edit, no data, no PDF replacement
   for (const [m, p] of [['PUT', `/quotations/${up._id}`], ['GET', `/quotations/${up._id}/data`], ['GET', `/quotations/${up._id}/next-revision`]]) {
-    const x = await j(m, p, m === 'PUT' ? body() : undefined); assert.equal(x.status, 400, p); assert.match((await x.json()).message, /uploaded PDF/);
+    const x = await j(m, p, m === 'PUT' ? body() : undefined); assert.equal(x.status, 400, p); assert.match((await x.json()).message, /uploaded (PDF|file)/);
   }
   assert.equal((await putPdf(up._id, PDF('other'))).status, 400);
   // quotation numbers are unique across all quotations: an added PDF, an app quotation and a revision number
@@ -454,4 +459,76 @@ test('list order: newest first without a search, natural number order with one; 
   // the indexes behind both orders and the search
   const names = (await store.models.Quotation.collection.indexes()).map((i) => i.name);
   for (const n of ['newest_first', 'natural_number', 'number_prefix', 'refNumber_1', 'customer.name_1', 'projectName_1', 'seq_unique']) assert.ok(names.includes(n), n);
+});
+
+test('size rows and text quantity: saved trimmed without empty rows; a typed amount counts in the total; an old single size still saves', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const items = [
+    { materialName: 'MS Pipe', sizes: [' 10X10 ', '', '50x50', '  '], qty: '475', unit: 'kgs', rate: '160', amount: '1' }, // calculated: the 1 is ignored
+    { materialName: 'Gate', sizes: ['As per drawing'], qty: '2 sets', unit: 'Nos', rate: '0', amount: '12500.5' }, // typed
+    { materialName: 'Old', size: '10 X 10 (sq ft)', qty: '', unit: 'Ls', rate: '2000' }, // saved before the size rows
+  ];
+  const r = await j('POST', '/quotations', body({ refNumber: 'SZ1', items }));
+  assert.equal(r.status, 201); const q = await r.json();
+  assert.deepEqual(q.items.map((i) => i.sizes), [['10X10', '50x50'], ['As per drawing'], ['10 X 10 (sq ft)']]);
+  assert.deepEqual(q.items.map((i) => i.amount), ['76000.00', '12500.50', '2000.00']);
+  assert.equal(q.grandTotal, '90500.50');
+  assert.equal((await (await j('GET', '/quotations?q=SZ1')).json()).rows[0].grandTotal, '90500.50');
+  const d = await data(q._id); assert.equal(d.items[1].qty, '2 sets'); assert.equal(d.items[1].unit, 'Nos'); assert.equal(d.items[0].size, undefined);
+  // refused: an amount that is not a number, 41 rows, a row with a line break
+  for (const bad of [{ qty: 'x', amount: 'lots' }, { sizes: Array(41).fill('a') }, { sizes: ['a\nb'] }]) {
+    const x = await j('POST', '/quotations', body({ refNumber: 'SZ-BAD', items: [{ materialName: 'X', rate: '1', ...bad }] }));
+    assert.equal(x.status, 400, JSON.stringify(bad));
+  }
+});
+
+test('Add quotation with Word, PowerPoint and Excel files: right name and content type in Drive, file type in the record, download only, delete and restore', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const f = (no) => ({ refNumber: no, companyName: 'Office Co', projectName: 'Office project' });
+  const cases = [
+    ['W1', 'quote.docx', ZIP_DOC('word/document.xml', 'W1'), 'word', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['W2', 'quote.doc', OLE_DOC('W2'), 'word', 'application/msword'],
+    ['P1', 'slides.pptx', ZIP_DOC('ppt/presentation.xml'), 'ppt', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['P2', 'slides.ppt', OLE_DOC(), 'ppt', 'application/vnd.ms-powerpoint'],
+    ['X1', 'sheet.xlsx', ZIP_DOC('xl/workbook.xml'), 'excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['X2', 'sheet.xls', OLE_DOC(), 'excel', 'application/vnd.ms-excel'],
+  ];
+  const ids = {};
+  for (const [no, name, buf, type, mime] of cases) {
+    const r = await addFile(buf, name, f(no), userToken); assert.equal(r.status, 201, name);
+    const up = await r.json(); ids[no] = up._id; const ext = name.split('.').pop();
+    assert.equal(up.fileType, type); assert.equal(up.fileExt, ext); assert.equal(up.source, 'upload');
+    const rec = await store.get(up._id); assertSlim(rec); assert.equal(rec.fileType, type); assert.equal(rec.fileExt, ext);
+    const file = drive.files.get(rec.pdfFileId); assert.equal(file.name, `Q-${no}.${ext}`); assert.equal(file.mimeType, mime); assert.ok(file.data.equals(buf));
+    const json = JSON.parse(drive.files.get(rec.jsonFileId).data.toString()); assert.equal(json.quotation.fileExt, ext);
+    // download: attachment, never sniffed, its own content type and name; no inline PDF, no data, no edit
+    const dl = await raw('GET', `/quotations/${up._id}/file`);
+    assert.equal(dl.status, 200); assert.equal(dl.headers.get('content-type'), mime);
+    assert.equal(dl.headers.get('content-disposition'), `attachment; filename="Q-${no}.${ext}"`); assert.equal(dl.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok((await bytes(dl)).equals(buf));
+    assert.equal((await raw('GET', `/quotations/${up._id}/pdf`)).status, 400);
+    assert.equal((await j('GET', `/quotations/${up._id}/data`)).status, 400);
+    assert.equal((await j('PUT', `/quotations/${up._id}`, body())).status, 400);
+  }
+  const listed = (await (await j('GET', '/quotations?q=Office')).json()).rows;
+  assert.deepEqual(Object.fromEntries(listed.map((r) => [r.refNumber, r.fileType])), { P1: 'ppt', P2: 'ppt', W1: 'word', W2: 'word', X1: 'excel', X2: 'excel' });
+  // an added PDF downloads too, and still opens inline
+  const pdfUp = await (await addPdf(PDF('PD1'), f('PD1'))).json(); assert.equal(pdfUp.fileType, 'pdf');
+  assert.match((await raw('GET', `/quotations/${pdfUp._id}/file`)).headers.get('content-disposition'), /^attachment; filename="Q-PD1\.pdf"$/);
+  assert.match((await raw('GET', `/quotations/${pdfUp._id}/pdf`)).headers.get('content-disposition'), /^inline/);
+  // an app quotation has no added file
+  const app = await (await j('POST', '/quotations', body({ refNumber: 'APP-F' }))).json();
+  assert.equal((await raw('GET', `/quotations/${app._id}/file`)).status, 404);
+  // numbers stay unique across kinds
+  assert.equal((await addFile(ZIP_DOC('xl/workbook.xml'), 'a.xlsx', f('W1'))).status, 409);
+  // restore: rebuilt with its kind and its file
+  await store.models.Quotation.deleteMany({ _id: ids.W1 });
+  const rs = await (await j('POST', '/quotations/restore-from-drive')).json();
+  assert.ok(rs.restored.includes('W1')); const back = await store.get(ids.W1); assert.equal(back.fileType, 'word'); assert.equal(back.fileExt, 'docx');
+  assert.equal((await raw('GET', `/quotations/${ids.W1}/file`)).status, 200);
+  // the normal user cannot delete; the admin deletes the file and the record
+  assert.equal((await fetch(base + '/quotations/' + ids.X1, { method: 'DELETE', headers: { authorization: 'Bearer ' + userToken } })).status, 403);
+  for (const no of Object.keys(ids)) { assert.equal((await j('DELETE', '/quotations/' + ids[no])).status, 200, no); assert.equal(await store.get(ids[no]), null); assert.deepEqual(liveFilesOf(no), [], no); }
 });

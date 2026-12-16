@@ -36,12 +36,20 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return ((res.headers.get('content-type') ?? '').includes('json') ? await res.json().catch(() => null) : null) as T;
 }
 const blob = async (path: string) => (await send('GET', path)).blob();
+/** A download: the content and the file name the server gives (Content-Disposition). */
+const download = async (path: string, fallback: string) => {
+  const res = await send('GET', path);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] || fallback;
+  return { blob: await res.blob(), name };
+};
 const toDataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('Could not read a picture.')); r.readAsDataURL(b); });
 export interface Settings { company: Company; defaults: { notes: string; specification: string; gstPercent: string } }
 export type PdfStatus = 'ok' | 'pending';
-/** "app": made in this app. "upload": an existing PDF added with "Add quotation" (no amount, not editable). */
+/** "app": made in this app. "upload": an existing file added with "Add quotation" (no amount, not editable). */
 export type Source = 'app' | 'upload';
-export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source }
+/** Kind of an added file. Only a PDF can be shown in the browser; the others are downloaded. */
+export type FileType = 'pdf' | 'word' | 'ppt' | 'excel';
+export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source; fileType?: FileType; fileExt?: string }
 export interface ListPage { total: number; rows: Row[]; nextCursor: string | null }
 /** The record of a quotation (no quotation data): what the view page needs. */
 export type QuotationMeta = Row & { pdfMessage?: string; pdfSize?: number };
@@ -86,8 +94,10 @@ export const api = {
   uploadPdf: (id: string, pdf: Blob, fileName: string) => { const fd = new FormData(); fd.append('pdf', pdf, fileName); return req<{ pdfStatus: PdfStatus }>('PUT', `/quotations/${id}/pdf`, fd); },
   /** The PDF stored in Google Drive. */
   pdf: (id: string) => blob(`/quotations/${id}/pdf`),
-  /** "Add quotation": an existing PDF with its number, company and project. */
-  addUploaded: (pdf: File, f: UploadFields) => { const fd = new FormData(); fd.append('refNumber', f.refNumber); fd.append('companyName', f.companyName); fd.append('projectName', f.projectName); fd.append('pdf', pdf, pdf.name); return req<QuotationMeta>('POST', '/quotations/upload', fd); },
+  /** "Add quotation": an existing PDF, Word, PowerPoint or Excel file with its number, company and project. */
+  addUploaded: (file: File, f: UploadFields) => { const fd = new FormData(); fd.append('refNumber', f.refNumber); fd.append('companyName', f.companyName); fd.append('projectName', f.projectName); fd.append('file', file, file.name); return req<QuotationMeta>('POST', '/quotations/upload', fd); },
+  /** An added file (any kind) as a download. */
+  file: (id: string, fallback = 'quotation') => download(`/quotations/${id}/file`, fallback),
   restoreFromDrive: () => req<RestoreResult>('POST', '/quotations/restore-from-drive'),
   remove: (id: string) => req<{ ok: boolean }>('DELETE', `/quotations/${id}`),
 };

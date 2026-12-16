@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CloudOff, CloudUpload, Download, ExternalLink, FileText, GitBranch, Pencil, Trash2 } from 'lucide-react';
 import { api, type QuotationMeta } from '../api';
-import { pdfFileName, saveBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
+import { downloadFile, isDownloadOnly, pdfFileName, saveBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
 import type { Quotation } from '../lib/types';
 import { Loading, Modal, Spinner, useToast } from '../lib/ui';
-import { DriveBadge, UploadedBadge, UPLOAD_NO_EDIT } from '../components/QuotationTable';
+import { DOWNLOAD_NOTE, DriveBadge, FILE_LABEL, UploadedBadge, UPLOAD_NO_EDIT } from '../components/QuotationTable';
 import { useAuth } from '../lib/auth';
 
 /** The PDF stored in Google Drive as a blob URL; null while loading, error text if it cannot be fetched. */
@@ -29,8 +29,10 @@ export default function QuotationView() {
   const load = useCallback(() => { setFull(null); setDataErr(''); api.get(id!).then(setMeta).catch((e) => setErr(e.message)); }, [id]);
   useEffect(load, [load]);
   const inDrive = meta?.pdfStatus === 'ok';
-  const isUpload = meta?.source === 'upload'; // an added PDF: only the file in Drive, no data to build one from
-  const drive = useDrivePdf(id!, !!meta && inDrive);
+  const isUpload = meta?.source === 'upload'; // an added file: only the file in Drive, no data to build one from
+  const fileOnly = !!meta && isDownloadOnly(meta); // an added Word, PowerPoint or Excel file: downloaded, not shown
+  const [fetching, setFetching] = useState(false);
+  const drive = useDrivePdf(id!, !!meta && inDrive && !fileOnly);
   // Without a Drive copy (or when Drive cannot be reached) the PDF is built here from the saved data and pictures.
   const needLocal = !!meta && !isUpload && (!inDrive || !!drive.error);
   // If the data cannot be loaded either, the error is shown in place of the PDF; the page (and Delete) stays usable.
@@ -43,24 +45,29 @@ export default function QuotationView() {
     if (!full) return; setUploading(true);
     try { await uploadPdfToDrive(id!, full); toast.ok('Saved to Drive.'); load(); } catch (e: any) { toast.err(e.message); } finally { setUploading(false); }
   };
+  const getFile = async () => { if (!meta) return; setFetching(true); try { await downloadFile(meta); } catch (e: any) { toast.err(e.message); } finally { setFetching(false); } };
   const download = () => { if (!meta) return; if (!needLocal && drive.blob) saveBlob(drive.blob, pdfFileName(meta)); else if (local.url) { const a = document.createElement('a'); a.href = local.url; a.download = pdfFileName(meta); a.click(); } };
 
   if (err) return <div className="card p-4 border-red-200 bg-red-50 text-red-800 text-sm">{err} <Link className="underline" to="/">Back</Link></div>;
   if (!meta) return <Loading />;
   return (<>
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-      <div><h1 className="text-2xl font-bold text-primary flex items-center gap-2 flex-wrap">{meta.refNumber}<DriveBadge status={meta.pdfStatus} />{isUpload && <UploadedBadge />}</h1>
+      <div><h1 className="text-2xl font-bold text-primary flex items-center gap-2 flex-wrap">{meta.refNumber}<DriveBadge status={meta.pdfStatus} />{isUpload && <UploadedBadge fileType={meta.fileType} />}</h1>
         <p className="text-sm text-muted">{meta.customer.name}{meta.projectName ? ` | ${meta.projectName}` : ''}</p>
         {meta.revisionOf && <p className="text-xs text-secondary flex items-center gap-1 mt-0.5"><GitBranch size={13} />Revision of {meta.baseNo}</p>}</div>
-      <div className="flex flex-wrap gap-2"><button className="btn btn-accent" disabled={!pdf.url} onClick={download}><Download size={16} />Download PDF</button>
+      <div className="flex flex-wrap gap-2">{fileOnly
+        ? <button className="btn btn-accent" disabled={fetching} title={DOWNLOAD_NOTE} onClick={getFile}>{fetching ? <Spinner /> : <Download size={16} />}Download {FILE_LABEL[meta.fileType!]} file</button>
+        : <button className="btn btn-accent" disabled={!pdf.url} onClick={download}><Download size={16} />Download PDF</button>}
         {isUpload ? <span title={UPLOAD_NO_EDIT}><button className="btn btn-ghost" disabled><Pencil size={16} />Edit</button></span> : <Link to={`/edit/${id}`} className="btn btn-ghost"><Pencil size={16} />Edit</Link>}{isAdmin && <button className="btn btn-danger" onClick={() => setDel(true)}><Trash2 size={16} />Delete</button>}</div></div>
     {!inDrive && !isUpload && <div className="card p-3 mb-4 border-amber-300 bg-amber-50 text-amber-900 text-sm flex flex-col sm:flex-row sm:items-center gap-3">
       <CloudOff size={18} className="shrink-0" /><span className="flex-1">PDF not in Google Drive yet.{meta.pdfMessage ? ` ${meta.pdfMessage}` : ''} The preview below is built from the saved data.</span>
       <button className="btn btn-primary btn-sm" disabled={!full || uploading} onClick={upload}>{uploading ? <Spinner /> : <CloudUpload size={14} />}Upload to Drive</button></div>}
     {inDrive && !isUpload && drive.error && <div className="card p-3 mb-4 border-amber-300 bg-amber-50 text-amber-900 text-sm">Could not open the PDF in Google Drive ({drive.error}). Showing a PDF built from the saved data.</div>}
-    {pdf.error ? <div className="card p-4 text-red-800 text-sm">{pdf.error}</div> : !pdf.url ? <Loading /> : (<>
+    {fileOnly ? <div className="card p-6 text-center"><FileText className="mx-auto text-secondary" size={36} /><p className="text-sm text-muted my-3">This quotation was added as a {FILE_LABEL[meta.fileType!]} file ({meta.fileExt}). {DOWNLOAD_NOTE}</p>
+      <button className="btn btn-primary" disabled={fetching} onClick={getFile}>{fetching ? <Spinner /> : <Download size={16} />}Download the file</button></div>
+    : pdf.error ? <div className="card p-4 text-red-800 text-sm">{pdf.error}</div> : !pdf.url ? <Loading /> : (<>
       <iframe title="Quotation PDF" src={pdf.url} className="hidden md:block w-full h-[82vh] rounded-xl border border-line bg-white" />
       <div className="md:hidden card p-6 text-center"><FileText className="mx-auto text-secondary" size={36} /><p className="text-sm text-muted my-3">Open the PDF in your phone's viewer for a full-page view.</p><a className="btn btn-primary" href={pdf.url} target="_blank" rel="noreferrer"><ExternalLink size={16} />Open PDF</a></div></>)}
-    {isAdmin && del && <Modal title="Delete quotation?" onClose={() => setDel(false)} footer={<><button className="btn btn-ghost" onClick={() => setDel(false)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={remove}>{busy && <Spinner />}Delete</button></>}><p className="text-sm">Delete <b>{meta.refNumber}</b> permanently? Its PDF, JSON copy and pictures in Google Drive are moved to the Drive trash. Other revisions are not affected.</p></Modal>}
+    {isAdmin && del && <Modal title="Delete quotation?" onClose={() => setDel(false)} footer={<><button className="btn btn-ghost" onClick={() => setDel(false)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={remove}>{busy && <Spinner />}Delete</button></>}><p className="text-sm">Delete <b>{meta.refNumber}</b> permanently? Its {isUpload ? 'file and JSON copy' : 'PDF, JSON copy and pictures'} in Google Drive are moved to the Drive trash. Other revisions are not affected.</p></Modal>}
   </>);
 }

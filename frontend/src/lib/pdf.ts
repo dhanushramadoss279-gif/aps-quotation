@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { amountInWords, inr, lineAmount, totals } from './money';
-import type { Item, Quotation } from './types';
+import { amountInWords, inr, isLumpSum, itemAmount, totals } from './money';
+import { filledSizes, normalizeItem, sizeLabel, type Item, type Quotation } from './types';
 // Watermark: greyscale copy of the APS logo file (backend/assets/aps-logo.png, colour removed, nothing redrawn), inlined as a data URL.
 import WATERMARK from '../assets/aps-logo-watermark.png?inline';
 
@@ -29,8 +29,10 @@ type Block = { h: number; draw: (doc: jsPDF, x: number, y: number) => void };
 
 const ddmmyyyy = (iso: string) => { const [y, m, d] = (iso || '').slice(0, 10).split('-'); return y && m && d ? `${d}/${m}/${y}` : iso; };
 const lines = (doc: jsPDF, text: string, w: number) => (text ? doc.splitTextToSize(text, w) as string[] : []);
-// Qty column shows the number only ("475"); a lump-sum item shows "Ls".
-const formatQty = (it: Item) => (it.unit.trim().toLowerCase() === 'ls' ? 'Ls' : it.qty.trim());
+// Qty column: the quantity with its unit ("475 kgs", "2 sets Nos"); a lump-sum item shows "Ls".
+const formatQty = (it: Item) => (isLumpSum(it.unit) ? 'Ls' : [it.qty, it.unit].map((x) => (x ?? '').trim()).filter(Boolean).join(' '));
+// Size in the material line: one row as it is ("10X10"), several as "a) 10X10, b) 50x50".
+const sizeText = (it: Item) => { const s = filledSizes(it); return s.length === 1 ? s[0] : s.map((v, i) => `${sizeLabel(i)} ${v}`).join(', '); };
 
 function underlined(doc: jsPDF, text: string, x: number, y: number) {
   doc.text(text, x, y); const w = doc.getTextWidth(text); doc.setLineWidth(0.6); doc.line(x, y + 1.6, x + w, y + 1.6);
@@ -50,7 +52,7 @@ function describe(doc: jsPDF, it: Item): Block[] {
 
   if (it.workTitle.trim()) { text(it.workTitle.trim(), { bold: true, ul: true, size: 9 }); gap(5); }
 
-  const attrs = [['Grade', it.grade], ['Thickness', it.thickness], ['Size', it.size], ['Finish', it.finish]].filter(([, v]) => v.trim()).map(([k, v]) => `${k}: ${v.trim()}`);
+  const attrs = [['Grade', it.grade], ['Thickness', it.thickness], ['Size', sizeText(it)], ['Finish', it.finish]].filter(([, v]) => v.trim()).map(([k, v]) => `${k}: ${v.trim()}`);
   const matLine = it.materialName.trim() ? it.materialName.trim() + (attrs.length ? ` (${attrs.join(', ')})` : '') : attrs.join(', ');
   const matLines = [matLine, ...it.description.split('\n').map((l) => l.trim())].filter(Boolean);
   if (matLines.length) {
@@ -177,7 +179,7 @@ function render(q: Quotation, breaks: Set<number>): { doc: jsPDF; overflow: numb
     const chunks = pack(blocks, maxRow - 2 * PAD);
     chunks.forEach((chunk, k) => {
       rowsBlocks.set(body.length, chunk);
-      const first = k === 0; const ls = it.unit.trim().toLowerCase() === 'ls';
+      const first = k === 0; const ls = isLumpSum(it.unit);
       body.push([
         { content: first ? `${i + 1}.` : '', styles: cellBase },
         { content: '', styles: { ...cellBase, minCellHeight: chunk.reduce((t, b) => t + b.h, 0) + 2 * PAD } },
@@ -287,8 +289,9 @@ function render(q: Quotation, breaks: Set<number>): { doc: jsPDF; overflow: numb
   return { doc, overflow };
 }
 
+/** Amounts and totals from the items (a typed amount is kept when the quantity is not a plain number); old items are normalised. */
 export const recompute = (q: Quotation): Quotation => {
-  const items = q.items.map((it) => ({ ...it, amount: lineAmount(it.qty, it.rate, it.unit) }));
+  const items = q.items.map((raw) => { const it = normalizeItem(raw); return { ...it, amount: itemAmount(it) }; });
   const t = totals(items.map((i) => i.amount), q.gstPercent || '0');
   return { ...q, items, subtotal: t.subtotal, gstAmount: t.gst, grandTotal: t.grand };
 };

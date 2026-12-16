@@ -60,7 +60,7 @@ function describe(doc: jsPDF, it: Item): Block[] {
   };
   const gap = (h: number) => out.push({ h, draw: () => {} });
 
-  if (it.workTitle.trim()) { text(it.workTitle.trim(), { bold: true, ul: true, size: 9 }); gap(5); }
+  if (it.workTitle.trim()) { text(it.workTitle.trim().toUpperCase(), { bold: true, ul: true, size: 9 }); gap(5); } // titles are always in capitals
 
   const attrs = [['Grade', it.grade], ['Thickness', it.thickness], ['Finish', it.finish]].filter(([, v]) => (v ?? '').trim()).map(([k, v]) => `${k}: ${v.trim()}`);
   const matLine = it.materialName.trim() ? it.materialName.trim() + (attrs.length ? ` (${attrs.join(', ')})` : '') : attrs.join(', ');

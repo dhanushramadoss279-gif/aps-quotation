@@ -39,6 +39,25 @@ const line = (v, max, label) => {
   if (CONTROL.test(t)) throw new ValidationError(`${label} must be one line of plain text.`);
   return t;
 };
+// Item titles (topics): one line, always UPPER CASE, spaces trimmed and collapsed, at most 200 characters.
+// Tabs and line breaks count as spaces; any other control character is refused.
+const TITLE_MAX = 200; const MAX_TOPICS = 40;
+function title(v, label) {
+  if (v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number') throw new ValidationError(`${label} must be text.`);
+  const raw = str(v, TITLE_MAX, label).replace(/[\t\r\n]+/g, ' ');
+  if (CONTROL.test(raw)) throw new ValidationError(`${label} must be one line of plain text.`);
+  const t = raw.replace(/ {2,}/g, ' ').trim().toUpperCase();
+  if (t.length > TITLE_MAX) throw new ValidationError(`${label} is too long (max ${TITLE_MAX} characters).`);
+  return t;
+}
+/** Topics of an added file: a list (or its JSON text) of at most 40 titles; empty rows are dropped. */
+function topics(v) {
+  let list = v === undefined || v === null || v === '' ? [] : v;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch { throw new ValidationError('Topics must be a list.'); } }
+  if (!Array.isArray(list)) throw new ValidationError('Topics must be a list.');
+  if (list.length > MAX_TOPICS) throw new ValidationError(`At most ${MAX_TOPICS} topics.`);
+  return list.map((x, k) => title(x, `Topic ${k + 1}`)).filter(Boolean);
+}
 // Size rows a), b), c) ...: at most 40, each one line of at most 120 characters; empty rows are dropped.
 // A quotation saved before the rows existed has one "size" string: it becomes row a) as it is.
 const MAX_SIZES = 40, SIZE_MAX = 120;
@@ -75,7 +94,7 @@ function quotation(b, companySnapshot) {
     const images = Array.isArray(it.images) ? it.images : [];
     if (images.length > 3) throw new ValidationError(`Item ${n}: at most 3 images.`);
     const out = {
-      workTitle: str(it.workTitle, 200, `Item ${n} title`), materialName: str(it.materialName, 120, `Item ${n} material`), grade: str(it.grade, 80, `Item ${n} grade`),
+      workTitle: title(it.workTitle, `Item ${n} title`), materialName: str(it.materialName, 120, `Item ${n} material`), grade: str(it.grade, 80, `Item ${n} grade`),
       thickness: str(it.thickness, 80, `Item ${n} thickness`), sizes: sizes(it, n), finish: str(it.finish, 120, `Item ${n} finish`),
       description: str(it.description, 3000, `Item ${n} description`), materialsHeading: it.materialsHeading !== false, specHeading: it.specHeading !== false,
       listStyle: ['number', 'alpha', 'none'].includes(it.listStyle) ? it.listStyle : 'number', specification: str(it.specification, 3000, `Item ${n} specification`),
@@ -100,4 +119,4 @@ function quotation(b, companySnapshot) {
     items, gstPercent, notes: str(b.notes, 4000, 'Notes'), company: companySnapshot, ...t,
   };
 }
-module.exports = { ValidationError, company, quotation, str, picture, PICTURE_MIMES, PICTURE_MAX, MAX_SIZES, SIZE_MAX };
+module.exports = { ValidationError, company, quotation, str, line, title, topics, TITLE_MAX, MAX_TOPICS, picture, PICTURE_MIMES, PICTURE_MAX, MAX_SIZES, SIZE_MAX };

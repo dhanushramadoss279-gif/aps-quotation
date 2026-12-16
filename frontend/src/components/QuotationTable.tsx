@@ -27,6 +27,15 @@ export function UploadedBadge({ fileType = 'pdf' }: { fileType?: FileType }) {
   return <span className="inline-flex items-center gap-1 rounded-full bg-surface border border-line text-muted px-2 py-0.5 text-[11px] font-medium" title={`Added as an existing ${label} file`}><FileUp size={12} />Uploaded {label}</span>;
 }
 
+/** The topics of an added quotation as small chips (as saved: UPPER CASE). */
+export function TopicChips({ topics, max = 8 }: { topics?: string[]; max?: number }) {
+  if (!topics || !topics.length) return null;
+  const shown = topics.slice(0, max);
+  return (<div className="flex flex-wrap gap-1 mt-1" aria-label="Topics">{shown.map((t, i) => (
+    <span key={i} className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink/80 max-w-full truncate" title={t}>{t}</span>))}
+    {topics.length > max && <span className="px-1 py-0.5 text-[11px] text-muted">+{topics.length - max} more</span>}</div>);
+}
+
 export default function QuotationTable({ rows, onChanged }: { rows: Row[]; onChanged: () => void }) {
   const toast = useToast(); const { isAdmin } = useAuth(); const [del, setDel] = useState<Row | null>(null); const [busy, setBusy] = useState(false);
   const remove = async () => { if (!del) return; setBusy(true); try { await api.remove(del._id); toast.ok(`Quotation ${del.refNumber} deleted.`); setDel(null); onChanged(); } catch (e: any) { toast.err(e.message); } finally { setBusy(false); } };
@@ -38,6 +47,7 @@ export default function QuotationTable({ rows, onChanged }: { rows: Row[]; onCha
           {r.source === 'upload' && <UploadedBadge fileType={r.fileType} />}
           {r.revisionOf && <span className="text-[11px] text-muted">revision of {r.baseNo}</span>}</div>
           <div className="text-sm truncate">{r.customer?.name}{r.projectName ? ` - ${r.projectName}` : ''}</div>
+          {r.source === 'upload' && <TopicChips topics={r.topics} />}
           {r.matched && <div className="text-xs text-secondary truncate" title={matchedText(r.matched)}>{matchedText(r.matched)}</div>}</div>
         <div className="font-semibold tabular-nums sm:w-36 sm:text-right">{r.source === 'upload' || r.grandTotal === undefined ? '' : `₹ ${inr(r.grandTotal)}`}</div>
         <div className="flex gap-1.5"><Link to={viewerPath(r._id)} className="btn btn-ghost btn-sm" aria-label={`Open ${r.refNumber}`} title={r.source === 'upload' && r.fileType && r.fileType !== 'pdf' ? `Show the ${FILE_LABEL[r.fileType]} file in the app (as a PDF preview)` : 'Show the PDF in the app'}><FileText size={13} />Open</Link>

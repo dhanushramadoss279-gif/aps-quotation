@@ -182,7 +182,11 @@ test('natural number order: 1, 1_1, 2, 3, 10, 11 and 400, 400_1, 400_2, 400_10 (
 });
 
 test('Add quotation fields: trimmed, required, limited', () => {
-  assert.deepEqual(Q.uploadFields({ refNumber: '  AR101 ', companyName: ' Soundarya decorators ', projectName: 'Mumbai project ' }), { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project' });
+  assert.deepEqual(Q.uploadFields({ refNumber: '  AR101 ', companyName: ' Soundarya decorators ', projectName: 'Mumbai project ' }), { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project', subject: '', topics: [] });
+  // subject as typed (one line); topics in capitals, trimmed and collapsed, empty rows dropped
+  assert.deepEqual(Q.uploadFields({ refNumber: 'A1', companyName: 'C', projectName: 'P', subject: ' Roof Work ', topics: JSON.stringify([' gutter ', '', 'down  pipe']) }),
+    { refNumber: 'A1', companyName: 'C', projectName: 'P', subject: 'Roof Work', topics: ['GUTTER', 'DOWN PIPE'] });
+  assert.deepEqual(Q.uploadFields({ refNumber: 'A1', companyName: 'C', projectName: 'P', topics: ['x'] }).topics, ['X']);
   for (const b of [{ companyName: 'a', projectName: 'b' }, { refNumber: ' ', companyName: 'a', projectName: 'b' }, { refNumber: '1', projectName: 'b' }, { refNumber: '1', companyName: 'a' }, { refNumber: ['1'], companyName: 'a', projectName: 'b' }]) {
     assert.throws(() => Q.uploadFields(b), V.ValidationError, JSON.stringify(b));
   }

@@ -6,7 +6,7 @@ import PdfViewer from '../lib/PdfViewer';
 import { downloadFile, isDownloadOnly, isOfficeFile, pdfFileName, viewerPath, saveBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
 import type { Quotation } from '../lib/types';
 import { Loading, Modal, Spinner, useToast } from '../lib/ui';
-import { DOWNLOAD_NOTE, DriveBadge, FILE_LABEL, UploadedBadge, UPLOAD_NO_EDIT } from '../components/QuotationTable';
+import { DOWNLOAD_NOTE, DriveBadge, FILE_LABEL, TopicChips, UploadedBadge, UPLOAD_NO_EDIT } from '../components/QuotationTable';
 import { useAuth } from '../lib/auth';
 
 /**
@@ -67,6 +67,8 @@ export default function QuotationView() {
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
       <div><h1 className="text-2xl font-bold text-primary flex items-center gap-2 flex-wrap">{meta.refNumber}<DriveBadge status={meta.pdfStatus} />{isUpload && <UploadedBadge fileType={meta.fileType} />}</h1>
         <p className="text-sm text-muted">{meta.customer.name}{meta.projectName ? ` | ${meta.projectName}` : ''}</p>
+        {isUpload && meta.subject && <p className="text-xs text-muted mt-0.5">Subject: {meta.subject}</p>}
+        {isUpload && <TopicChips topics={meta.topics} max={40} />}
         {meta.revisionOf && <p className="text-xs text-secondary flex items-center gap-1 mt-0.5"><GitBranch size={13} />Revision of {meta.baseNo}</p>}</div>
       <div className="flex flex-wrap gap-2"><Link to={viewerPath(meta._id)} className="btn btn-primary" aria-label={`Open ${meta.refNumber}`}><FileText size={16} />Open</Link>{!fileOnly && <button className="btn btn-accent" disabled={!pdf.url} onClick={download}><Download size={16} />Download PDF</button>}
         {office && !fileOnly && <button className="btn btn-ghost" disabled={fetching} title={`The original ${FILE_LABEL[meta.fileType!]} file (.${meta.fileExt})`} onClick={getFile}>{fetching ? <Spinner /> : <Download size={16} />}Download original</button>}

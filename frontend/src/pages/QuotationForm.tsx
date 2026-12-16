@@ -13,7 +13,8 @@ import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } fro
 import PdfViewer from '../lib/PdfViewer';
 import { useUnsavedChanges } from '../lib/nav';
 import { changedSince } from '../lib/navLogic';
-import { itemHeading } from '../lib/labels';
+import { cleanTitle, itemHeading, typeTitle } from '../lib/labels';
+import TitleInput from '../components/TitleInput';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // Sheets are measured in sq mt or sq ft (1 sq mt = 10.7639 sq ft). Returns the same area in the other unit, or null.
@@ -76,10 +77,10 @@ export function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, on
       <div className="flex items-center justify-between gap-2 mb-3"><h3 className="font-semibold text-primary min-w-0 break-words">{itemHeading(n, it.workTitle)}</h3>{canRemove && <button className="btn btn-danger btn-sm shrink-0" onClick={onRemove}><Trash2 size={13} />Remove</button>}</div>
       <div className="grid sm:grid-cols-6 gap-3">
         {/* The item's topic first. Printed on the PDF in bold where it always was. */}
-        <Field label="Title (optional)" className="sm:col-span-6"><input className="input" value={it.workTitle} maxLength={200} onChange={(e) => onChange({ workTitle: e.target.value })} placeholder="e.g. GUTTER" /></Field>
+        <Field label="Title (optional)" className="sm:col-span-6"><TitleInput className="input" value={it.workTitle} maxLength={200} onChange={(v) => onChange({ workTitle: v })} placeholder="e.g. GUTTER" /></Field>
         <div className="sm:col-span-4"><MaterialPicker value={it.materialName} grade={it.grade} workTitle={it.workTitle} materials={materials}
           onType={(v) => onChange({ materialName: v })}
-          onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle, unit: m.unit || it.unit })}
+          onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: typeTitle(m.workTitle || it.workTitle), unit: m.unit || it.unit })}
           onAdd={() => onAddMaterial(it)} onRemove={onRemoveMaterial} /></div>
         <Field label="Grade" className="sm:col-span-2"><input className="input" value={it.grade} onChange={(e) => onChange({ grade: e.target.value })} /></Field>
         <div className="sm:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-3 items-start">
@@ -132,7 +133,7 @@ export default function QuotationForm() {
           // Data from the quotation's JSON copy in Google Drive, pictures through the image endpoint. Saving makes a new revision; this one stays as it is.
           const [{ company, subtotal, gstAmount, grandTotal, _id, createdAt, updatedAt, pdfStatus, pdfMessage, revisionOf, baseNo, ...rest }, next] = await Promise.all([api.load(id), api.nextRevision(id)]);
           setRev({ source: rest.refNumber, baseNo: next.baseNo, next: next.refNumber });
-          start({ refNumber: rest.refNumber, date: rest.date, subject: rest.subject, customer: rest.customer, projectName: rest.projectName, projectAddress: rest.projectAddress, gstPercent: rest.gstPercent, notes: rest.notes, items: rest.items.map((i) => normalizeItem(i)) }); // an old single size becomes row a)
+          start({ refNumber: rest.refNumber, date: rest.date, subject: rest.subject, customer: rest.customer, projectName: rest.projectName, projectAddress: rest.projectAddress, gstPercent: rest.gstPercent, notes: rest.notes, items: rest.items.map((i) => ({ ...normalizeItem(i), workTitle: cleanTitle(i.workTitle) })) }); // titles in capitals, as on the PDF // an old single size becomes row a)
         }
         else start({ refNumber: '', date: today(), subject: 'QUOTATION FOR FABRICATION WORK', customer: { name: '', address: '', mobile: '' }, projectName: '', projectAddress: '', items: [blankItem()], gstPercent: s.defaults.gstPercent, notes: s.defaults.notes });
       } catch (e: any) { setErr(e.message); }
@@ -176,7 +177,7 @@ export default function QuotationForm() {
     if (f.items.some((i) => !i.materialName.trim() && !i.workTitle.trim() && !i.description.trim())) return toast.err('Each item needs a material name, title or description.');
     setBusy(true);
     let saved: StoredQuotation;
-    const body = { ...f, items: f.items.map((i) => ({ ...i, sizes: filledSizes(i), amount: itemAmount(i) })) }; // empty size rows are dropped
+    const body = { ...f, items: f.items.map((i) => ({ ...i, workTitle: cleanTitle(i.workTitle), sizes: filledSizes(i), amount: itemAmount(i) })) }; // empty size rows are dropped; titles trimmed
     try { saved = id ? await api.saveRevision(id, body) : await api.create(body); }
     catch (e: any) { toast.err(e.message); setBusy(false); return; }
     markSaved(); // saved: leaving no longer asks (also while the PDF upload is pending)

@@ -31,12 +31,13 @@ const receivePdf = (req, res, next) => pdfUpload(req, res, (e) => {
 });
 // "Add quotation" file: one file in the field "file", at most 10 MB: PDF, Word, PowerPoint or Excel. Only the name's
 // extension is looked at here (never the browser's MIME type); the content is checked against it by uploads.detect.
-const docUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: U.UPLOAD_MAX, files: 1, fields: 5, parts: 6, fieldSize: 2048 },
+// Text fields: number, company, project, subject and the topics (a JSON list of up to 40 titles, hence 32 KB).
+const docUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: U.UPLOAD_MAX, files: 1, fields: 5, parts: 6, fieldSize: 32 * 1024 },
   fileFilter: (_req, file, cb) => { try { U.checkName(file.originalname); cb(null, true); } catch (e) { cb(e, false); } } }).single('file');
 const receiveDoc = (req, res, next) => docUpload(req, res, (e) => {
   if (!e) return next();
   if (e.code === 'LIMIT_FILE_SIZE') return next(err(413, 'The file is too large (max 10 MB).'));
-  if (e instanceof multer.MulterError) return next(err(400, 'Upload one file in the field "file" (and at most the three text fields).'));
+  if (e instanceof multer.MulterError) return next(err(400, 'Upload one file in the field "file" (and at most the five text fields).'));
   next(e);
 });
 /** The file from receiveDoc: present, and its content matches its extension. { buffer, ext, type, mime } */

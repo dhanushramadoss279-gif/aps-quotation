@@ -239,7 +239,12 @@ module.exports = {
     const more = rows.length > limit; const page = rows.slice(0, limit);
     const nextCursor = more ? encodeCursor(mode, page[page.length - 1]) : null;
     // subject and item titles are only for search: sent as "matched" (what was found), not as such
-    return { rows: page.map(({ seq, sortKey, subject, itemTitles, ...r }) => { const m = q ? matchedBy({ ...r, subject, itemTitles }, q) : undefined; return m ? { ...r, matched: m } : r; }), nextCursor }; // eslint-disable-line no-unused-vars
+    // An added file also shows its topics (typed in "Add quotation") so they can be checked in the list.
+    return { rows: page.map(({ seq, sortKey, subject, itemTitles, ...r }) => {
+      const m = q ? matchedBy({ ...r, subject, itemTitles }, q) : undefined;
+      const topics = r.source === 'upload' && Array.isArray(itemTitles) ? itemTitles.filter(Boolean) : null;
+      return { ...r, ...(topics && topics.length && { topics }), ...(m && { matched: m }) };
+    }), nextCursor }; // eslint-disable-line no-unused-vars
   },
   get: async (id) => { if (!isId(id)) return null; await db(); return Quotation.findById(id).lean(); },
   /** Saves a new quotation. 409 when the number is already used. */

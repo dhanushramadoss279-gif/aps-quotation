@@ -631,7 +631,7 @@ test('search by item title and subject: partial, case-insensitive, natural numbe
   for (const q of ['gut', 'GUT', 'gUtTeR']) {
     const rows = await search(q);
     assert.deepEqual(rows.map((r) => r.refNumber), ['ST2', 'ST10'], q);
-    assert.deepEqual(rows.map((r) => r.matched), [{ kind: 'title', item: 1, title: 'Gutter cleaning' }, { kind: 'title', item: 2, title: 'GUTTER' }], q);
+    assert.deepEqual(rows.map((r) => r.matched), [{ kind: 'title', item: 1, title: 'GUTTER CLEANING' }, { kind: 'title', item: 2, title: 'GUTTER' }], q);
     assert.equal(rows[0].itemTitles, undefined); assert.equal(rows[0].subject, undefined); // only "matched" is sent
   }
   let rows = await search('ROOF'); assert.deepEqual(rows.map((r) => [r.refNumber, r.matched]), [['ST10', { kind: 'subject' }]]);
@@ -679,19 +679,78 @@ test('backfill of the search fields: dry run counts only; --apply fills them fro
   // apply: fills the two fields, nothing else changes, nothing is deleted
   const done = await backfillSearchFields({ apply: true });
   assert.equal(done.applied, true); assert.equal(done.changed, dry.changed);
-  const A = await store.get(a._id); assert.deepEqual(A.itemTitles, ['GUTTER', 'Railing']); assert.equal(A.subject, 'QUOTATION FOR FABRICATION WORK');
+  const A = await store.get(a._id); assert.deepEqual(A.itemTitles, ['GUTTER', 'RAILING']); // old titles are stored in capitals too assert.equal(A.subject, 'QUOTATION FOR FABRICATION WORK');
   assert.equal(A.items, undefined); assert.ok(!JSON.stringify(A).includes('not for MongoDB')); assert.equal(A.grandTotal, '1.00');
-  assert.deepEqual((await store.get(legacy._id)).itemTitles, ['Old gate']); assert.equal((await store.get(legacy._id)).subject, 'Legacy subject');
+  assert.deepEqual((await store.get(legacy._id)).itemTitles, ['OLD GATE']); assert.equal((await store.get(legacy._id)).subject, 'Legacy subject');
   assert.equal((await store.get(b._id)).itemTitles, undefined); assert.equal((await store.get(c._id)).itemTitles, undefined);
   assert.equal((await store.get(up._id)).itemTitles, undefined); assert.equal((await store.get(up._id)).subject, undefined);
   assert.equal(await store.models.Quotation.countDocuments(), before.length);
   assert.ok(drive.files.get(a.jsonFileId) && !drive.files.get(a.jsonFileId).trashed); // Drive untouched
   // now found by title; a second run has nothing left to do
-  const found = (await (await j('GET', '/quotations?q=railing')).json()).rows; assert.deepEqual(found.map((r) => [r.refNumber, r.matched]), [['BF1', { kind: 'title', item: 2, title: 'Railing' }]]);
+  const found = (await (await j('GET', '/quotations?q=railing')).json()).rows; assert.deepEqual(found.map((r) => [r.refNumber, r.matched]), [['BF1', { kind: 'title', item: 2, title: 'RAILING' }]]);
   assert.equal((await backfillSearchFields()).changed, 0);
   // Drive down: reported per quotation, nothing changed
   await store.models.Quotation.updateOne({ _id: a._id }, { $unset: { itemTitles: 1, subject: 1 } });
   drive.fail = true; const down = await backfillSearchFields({ apply: true }); drive.fail = false;
   assert.ok(down.driveErrors.some((x) => x.no === 'BF1' && /simulated outage/.test(x.reason))); assert.equal((await store.get(a._id)).itemTitles, undefined);
   for (const d of [a, b, c, legacy, up]) await store.remove(d._id);
+});
+
+test('item titles are always UPPER CASE (trimmed, spaces collapsed, no control characters); the subject is kept as typed', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const it = (workTitle) => ({ qty: '1', unit: 'Nos', rate: '100', materialName: 'MS Pipe', workTitle });
+  const r = await j('POST', '/quotations', body({ refNumber: 'UC1', subject: 'Quotation for Roof Work', items: [it('  gutter   and\tdown pipe  '), it('Ständer straße'), it('')] }));
+  assert.equal(r.status, 201); const q = await r.json();
+  assert.deepEqual(q.items.map((x) => x.workTitle), ['GUTTER AND DOWN PIPE', 'STÄNDER STRASSE', '']);
+  assert.equal(q.subject, 'Quotation for Roof Work'); // not forced to capitals
+  const rec = await store.get(q._id); assert.deepEqual(rec.itemTitles, ['GUTTER AND DOWN PIPE', 'STÄNDER STRASSE', '']); assert.equal(rec.subject, 'Quotation for Roof Work');
+  const stored = JSON.parse(drive.files.get(rec.jsonFileId).data.toString()).quotation; assert.equal(stored.items[0].workTitle, 'GUTTER AND DOWN PIPE');
+  assert.equal((await data(q._id)).items[1].workTitle, 'STÄNDER STRASSE');
+  // search stays case-insensitive
+  const rows = (await (await j('GET', '/quotations?q=down%20pipe')).json()).rows; assert.deepEqual(rows.map((x) => [x.refNumber, x.matched]), [['UC1', { kind: 'title', item: 1, title: 'GUTTER AND DOWN PIPE' }]]);
+  assert.equal((await (await j('GET', '/quotations?q=roof%20WORK')).json()).rows.find((x) => x.refNumber === 'UC1').matched.kind, 'subject');
+  // control characters are refused; tabs and line breaks are only spaces
+  for (const bad of ['A\u0000B', 'A\u0007B', 'A\u001bB']) assert.equal((await j('POST', '/quotations', body({ refNumber: 'UC-BAD', items: [it(bad)] }))).status, 400, JSON.stringify(bad));
+  assert.equal((await j('POST', '/quotations', body({ refNumber: 'UC-BAD', items: [it(['x'])] }))).status, 400);
+  // a revision stores its titles in capitals too
+  const rev = await (await j('PUT', '/quotations/' + q._id, body({ items: [it('railing')] }))).json(); assert.deepEqual((await store.get(rev._id)).itemTitles, ['RAILING']);
+});
+
+test('Add quotation with subject and topics: saved in MongoDB and in the JSON (topics in capitals), shown, found by search with "matched", restored; the file is unchanged', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const f = (no, o = {}) => ({ refNumber: no, companyName: 'Topic Co', projectName: 'Topic project', ...o });
+  const DOCX = ZIP_DOC('word/document.xml', 'TP1');
+  let r = await addFile(DOCX, 'q.docx', f('TP1', { subject: 'Roof work for Block A', topics: JSON.stringify(['gutter', '  down   pipe ', '', 'Ridge cap']) }), userToken);
+  assert.equal(r.status, 201); const up = await r.json();
+  assert.equal(up.subject, 'Roof work for Block A'); assert.deepEqual(up.topics, ['GUTTER', 'DOWN PIPE', 'RIDGE CAP']);
+  const rec = await store.get(up._id); assertSlim(rec);
+  assert.deepEqual(rec.itemTitles, ['GUTTER', 'DOWN PIPE', 'RIDGE CAP']); assert.equal(rec.subject, 'Roof work for Block A');
+  assert.ok(drive.files.get(rec.pdfFileId).data.equals(DOCX)); // the file itself is unchanged
+  const json = JSON.parse(drive.files.get(rec.jsonFileId).data.toString()).quotation;
+  assert.equal(json.subject, 'Roof work for Block A'); assert.deepEqual(json.topics, ['GUTTER', 'DOWN PIPE', 'RIDGE CAP']);
+  const m = await (await j('GET', '/quotations/' + up._id)).json(); assert.deepEqual(m.topics, ['GUTTER', 'DOWN PIPE', 'RIDGE CAP']); assert.equal(m.subject, 'Roof work for Block A');
+  // a PDF with topics too; one without any (older clients send none)
+  await addPdf(PDF('TP2'), f('TP2', { topics: JSON.stringify(['Gutter guard']) }));
+  const plain = await (await addPdf(PDF('TP10'), f('TP10'))).json(); assert.deepEqual(plain.topics, []); assert.equal(plain.subject, '');
+  // search: partial, lower case, natural number order, "matched" for topics and subject; topics shown in the list
+  const search = async (q) => (await (await j('GET', '/quotations?q=' + encodeURIComponent(q))).json()).rows.filter((x) => x.refNumber.startsWith('TP'));
+  let rows = await search('gutt');
+  assert.deepEqual(rows.map((x) => [x.refNumber, x.matched]), [['TP1', { kind: 'title', item: 1, title: 'GUTTER' }], ['TP2', { kind: 'title', item: 1, title: 'GUTTER GUARD' }]]);
+  assert.deepEqual(rows[0].topics, ['GUTTER', 'DOWN PIPE', 'RIDGE CAP']); assert.equal(rows[0].itemTitles, undefined);
+  rows = await search('pipe'); assert.deepEqual(rows.map((x) => [x.refNumber, x.matched]), [['TP1', { kind: 'title', item: 2, title: 'DOWN PIPE' }]]);
+  rows = await search('block a'); assert.deepEqual(rows.map((x) => [x.refNumber, x.matched]), [['TP1', { kind: 'subject' }]]);
+  rows = await search('topic co'); assert.deepEqual(rows.map((x) => x.refNumber), ['TP1', 'TP2', 'TP10']); assert.ok(rows.every((x) => !x.matched));
+  // validation: too many topics, control characters, not a list, too long subject; nothing saved
+  const many = JSON.stringify(Array.from({ length: 41 }, (_, i) => 'T' + i));
+  for (const [o, why] of [[{ topics: many }, /At most 40 topics/], [{ topics: JSON.stringify(['ok', 'bad\u0000']) }, /Topic 2/], [{ topics: '{not json' }, /Topics must be a list/], [{ topics: JSON.stringify('x') }, /Topics must be a list/], [{ subject: 's'.repeat(201) }, /Subject is too long/], [{ subject: 'two\nlines' }, /Subject must be one line/]]) {
+    const res = await addFile(ZIP_DOC('word/document.xml'), 'x.docx', f('TP-BAD', o)); assert.equal(res.status, 400, JSON.stringify(o)); assert.match((await res.json()).message, why);
+  }
+  assert.equal(await store.exists({ refNumber: 'TP-BAD' }), false); assert.deepEqual(liveFilesOf('TP-BAD'), []);
+  assert.equal((await addFile(ZIP_DOC('word/document.xml'), 'x.docx', f('TP-40', { topics: JSON.stringify(Array.from({ length: 40 }, (_, i) => 'T' + i)) }))).status, 201);
+  // restore from Drive brings the topics and subject back
+  await store.models.Quotation.deleteMany({ _id: up._id });
+  const rs = await (await j('POST', '/quotations/restore-from-drive')).json(); assert.ok(rs.restored.includes('TP1'));
+  const back = await store.get(up._id); assert.deepEqual(back.itemTitles, ['GUTTER', 'DOWN PIPE', 'RIDGE CAP']); assert.equal(back.subject, 'Roof work for Block A');
 });

@@ -3,6 +3,8 @@ import { FileText, Info, Upload } from 'lucide-react';
 import { api, type UploadFields } from '../api';
 import { Modal, Spinner, useToast } from '../lib/ui';
 import { LeavePrompt, useUnsavedChanges } from '../lib/nav';
+import { cleanTitle } from '../lib/labels';
+import TopicRows from './TopicRows';
 
 const MAX = 10 * 1024 * 1024;
 const LIMITS: Record<keyof UploadFields, number> = { refNumber: 40, companyName: 200, projectName: 200 };
@@ -28,8 +30,10 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
   const typed = useRef<Partial<Record<keyof UploadFields, boolean>>>({}); // fields the user typed in: never auto-filled again
   const readId = useRef(0); // only the newest chosen file may fill the fields
   // Unsaved: a file chosen or something typed. Cancel, X, Escape, a click outside and browser/phone Back then ask first.
-  const latest = useRef({ file, f }); latest.current = { file, f };
-  const isDirty = () => !!latest.current.file || Object.values(latest.current.f).some((v) => v.trim() !== '');
+  // Subject and topics: typed by the user only (never read from the file); saved for search.
+  const [subject, setSubject] = useState(''); const [topics, setTopics] = useState<string[]>(['']);
+  const latest = useRef({ file, f, subject, topics }); latest.current = { file, f, subject, topics };
+  const isDirty = () => !!latest.current.file || Object.values(latest.current.f).some((v) => v.trim() !== '') || latest.current.subject.trim() !== '' || latest.current.topics.some((t) => t.trim() !== '');
   const { markSaved } = useUnsavedChanges(isDirty);
   const [asking, setAsking] = useState(false);
   const close = () => { if (busy) return; if (isDirty()) setAsking(true); else onClose(); };
@@ -65,7 +69,8 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
     if (!file || !ready) return;
     setBusy(true); setNote(null);
     try {
-      const saved = await api.addUploaded(file, { refNumber: f.refNumber.trim(), companyName: f.companyName.trim(), projectName: f.projectName.trim() });
+      const saved = await api.addUploaded(file, { refNumber: f.refNumber.trim(), companyName: f.companyName.trim(), projectName: f.projectName.trim() },
+        { subject: subject.trim(), topics: topics.map(cleanTitle).filter(Boolean) }); // empty topic rows are dropped
       if (saved.preview === 'missing') toast.err(`Quotation ${saved.refNumber} added and saved to Drive. ${saved.previewMessage || 'Preview not available, download the original.'}`);
       else toast.ok(`Quotation ${saved.refNumber} added and saved to Drive.`);
       markSaved(); onSaved(saved.refNumber);
@@ -86,6 +91,10 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
         {(Object.keys(EMPTY) as (keyof UploadFields)[]).map((k) => (
           <label key={k} className="block"><span className="label">{LABELS[k]} *</span>
             <input className="input" value={f[k]} maxLength={LIMITS[k]} disabled={busy} onChange={(e) => edit(k, e.target.value)} placeholder={k === 'refNumber' ? 'e.g. AR101' : ''} /></label>))}
+        <label className="block"><span className="label">Subject (optional)</span>
+          <input className="input" value={subject} maxLength={200} disabled={busy} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. QUOTATION FOR FABRICATION WORK" /></label>
+        <TopicRows rows={topics} onChange={setTopics} disabled={busy} />
+        <p className="text-xs text-muted -mt-1">Subject and topics are only for searching; the file itself is not changed.</p>
         {busy && file && extOf(file.name) !== 'pdf' && <p className="flex items-center gap-1.5 text-muted"><Spinner />Saving, and making a PDF preview with Google Drive. This can take up to a minute.</p>}
         {note && <p className={`flex items-start gap-1.5 rounded-lg border px-3 py-2 ${note.kind === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-line bg-surface text-muted'}`}>
           <Info size={15} className="shrink-0 mt-0.5" />{note.text}</p>}

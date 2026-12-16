@@ -52,11 +52,13 @@ export type Source = 'app' | 'upload';
 export type FileType = 'pdf' | 'word' | 'ppt' | 'excel';
 /** Added Word / PowerPoint / Excel file only: 'ok' = a PDF preview can be shown, 'missing' = only the original can be downloaded. */
 export type PreviewState = 'ok' | 'missing';
-export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source; fileType?: FileType; fileExt?: string; preview?: PreviewState; matched?: Matched }
+export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source; fileType?: FileType; fileExt?: string; preview?: PreviewState; matched?: Matched; topics?: string[] }
 export interface ListPage { total: number; rows: Row[]; nextCursor: string | null }
 /** The record of a quotation (no quotation data): what the view page needs. */
-export type QuotationMeta = Row & { pdfMessage?: string; pdfSize?: number; previewMessage?: string };
+export type QuotationMeta = Row & { pdfMessage?: string; pdfSize?: number; previewMessage?: string; subject?: string };
 export interface UploadFields { refNumber: string; companyName: string; projectName: string }
+/** Typed in "Add quotation" only for search: subject (as typed) and topics (UPPER CASE). */
+export interface UploadExtras { subject: string; topics: string[] }
 /** A picture as the server describes it; the content comes from /quotations/:id/images/:imageId. */
 export interface PicRef { id: string; mime: string }
 /** A saved quotation as the API returns it (pictures as references). */
@@ -98,7 +100,7 @@ export const api = {
   /** The PDF stored in Google Drive. */
   pdf: (id: string) => blob(`/quotations/${id}/pdf`),
   /** "Add quotation": an existing PDF, Word, PowerPoint or Excel file with its number, company and project. */
-  addUploaded: (file: File, f: UploadFields) => { const fd = new FormData(); fd.append('refNumber', f.refNumber); fd.append('companyName', f.companyName); fd.append('projectName', f.projectName); fd.append('file', file, file.name); return req<QuotationMeta>('POST', '/quotations/upload', fd); },
+  addUploaded: (file: File, f: UploadFields, x: UploadExtras = { subject: '', topics: [] }) => { const fd = new FormData(); fd.append('refNumber', f.refNumber); fd.append('companyName', f.companyName); fd.append('projectName', f.projectName); fd.append('subject', x.subject); fd.append('topics', JSON.stringify(x.topics)); fd.append('file', file, file.name); return req<QuotationMeta>('POST', '/quotations/upload', fd); },
   /** Admin: makes the missing PDF preview of an added Word / PowerPoint / Excel file (fails with the reason). */
   createPreview: (id: string) => req<QuotationMeta>('POST', `/quotations/${id}/preview`),
   /** An added file (any kind), the original, as a download. */

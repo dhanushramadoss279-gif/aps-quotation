@@ -52,9 +52,11 @@ const discard = (ids) => Promise.allSettled(ids.filter(Boolean).map((id) => stor
  */
 const SEARCH_MAX = { subject: 200, title: 200, items: 60 };
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+/** A title as stored for search: spaces collapsed, UPPER CASE (old JSON copies may still have other cases). */
+const titleText = (v, max) => text(typeof v === 'string' ? v.replace(/\s+/g, ' ') : v, max).toUpperCase();
 function searchFields(q) {
   const items = Array.isArray(q && q.items) ? q.items.slice(0, SEARCH_MAX.items) : [];
-  return { subject: text(q && q.subject, SEARCH_MAX.subject), itemTitles: items.map((it) => text(it && it.workTitle, SEARCH_MAX.title)) };
+  return { subject: text(q && q.subject, SEARCH_MAX.subject), itemTitles: items.map((it) => titleText(it && it.workTitle, SEARCH_MAX.title)) };
 }
 const INDEX = (q) => ({ refNumber: q.refNumber, date: q.date, customer: { name: q.customer.name }, projectName: q.projectName || '', grandTotal: q.grandTotal, ...searchFields(q) });
 const META = ['_id', 'refNumber', 'date', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfMessage', 'pdfSize', 'grandTotal', 'projectName'];
@@ -62,9 +64,11 @@ const META = ['_id', 'refNumber', 'date', 'createdAt', 'updatedAt', 'source', 'r
 function meta(doc) {
   const out = Object.fromEntries(META.filter((k) => doc[k] !== undefined).map((k) => [k, doc[k]]));
   const upload = doc.source === 'upload';
-  return { ...out, customer: { name: doc.customer?.name ?? '' }, source: upload ? 'upload' : 'app', pdfStatus: doc.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(doc)), ...previewInfo(doc) };
+  return { ...out, customer: { name: doc.customer?.name ?? '' }, source: upload ? 'upload' : 'app', pdfStatus: doc.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(doc)), ...previewInfo(doc), ...(upload && uploadTexts(doc)) };
 }
 const rowToApi = (r) => { const { fileExt, fileType, previewFileId, previewMessage, ...rest } = r; const upload = r.source === 'upload'; return { ...rest, source: upload ? 'upload' : 'app', pdfStatus: r.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(r)), ...(upload && isOffice(r) && { preview: previewFileId ? 'ok' : 'missing' }) }; };
+/** An added file's subject and topics (typed in "Add quotation"), shown so the user can check them. */
+const uploadTexts = (doc) => ({ subject: typeof doc.subject === 'string' ? doc.subject : '', topics: Array.isArray(doc.itemTitles) ? doc.itemTitles.filter(Boolean) : [] });
 /** Pictures as the API shows them ({ id, mime }; the content comes from the image endpoint). */
 const picRefs = (items) => (items || []).map((it) => ({ ...it, images: (it.images || []).map((p) => ({ id: String(p.id), mime: p.mime })) }));
 const INTERNAL = ['pdfFileId', 'jsonFileId', 'previewFileId', 'itemTitles', 'pictures', 'seq', 'sortKey', 'refKey', 'pdfSavedAt', '__v'];
@@ -83,7 +87,7 @@ function jsonFor(q) {
   return { format: 'aps-quotation', version: 1, quotation };
 }
 const uploadJson = (doc) => ({ format: 'aps-quotation', version: 1, kind: 'upload',
-  quotation: { _id: doc._id, refNumber: doc.refNumber, customer: { name: doc.customer.name }, projectName: doc.projectName, date: doc.date, createdAt: doc.createdAt, pdfSize: doc.pdfSize, fileType: doc.fileType, fileExt: doc.fileExt } });
+  quotation: { _id: doc._id, refNumber: doc.refNumber, customer: { name: doc.customer.name }, projectName: doc.projectName, date: doc.date, createdAt: doc.createdAt, pdfSize: doc.pdfSize, fileType: doc.fileType, fileExt: doc.fileExt, subject: doc.subject || '', topics: doc.itemTitles || [] } });
 const toBuffer = (obj) => Buffer.from(JSON.stringify(obj, null, 2));
 
 // ---------- save a quotation made in the app (new or a revision)
@@ -171,10 +175,14 @@ async function replaceOrPut(fileId, name, data, mime) {
 }
 
 // ---------- an existing file added with "Add quotation"
-/** Text from the form: trimmed, required, limited. */
+/**
+ * Text from the form: number, company and project (trimmed, required, limited); subject (optional, one line, as typed)
+ * and topics (optional, at most 40, UPPER CASE, empty rows dropped). Subject and topics are only for search.
+ */
 function uploadFields(b = {}) {
   const field = (v, max, label) => V.str(typeof v === 'string' ? v.trim() : '', max, label, { required: true });
-  return { refNumber: field(b.refNumber, 40, 'Quotation number'), companyName: field(b.companyName, 200, 'Company name'), projectName: field(b.projectName, 200, 'Project name') };
+  return { refNumber: field(b.refNumber, 40, 'Quotation number'), companyName: field(b.companyName, 200, 'Company name'), projectName: field(b.projectName, 200, 'Project name'),
+    subject: V.line(b.subject, SEARCH_MAX.subject, 'Subject'), topics: V.topics(b.topics) };
 }
 /**
  * Stores the added file and its JSON copy in Drive, then the record. Nothing is left behind when a step fails.
@@ -185,7 +193,8 @@ async function addUploaded(fields, file) {
   if (!storage.configured()) throw notConfigured('The file was not saved.');
   const now = new Date().toISOString();
   const doc = { _id: crypto.randomUUID(), refNumber: fields.refNumber, customer: { name: fields.companyName }, projectName: fields.projectName, date: now.slice(0, 10),
-    createdAt: now, updatedAt: now, source: 'upload', pdfSize: file.buffer.length, pdfStatus: 'ok', fileType: file.type, fileExt: file.ext };
+    createdAt: now, updatedAt: now, source: 'upload', pdfSize: file.buffer.length, pdfStatus: 'ok', fileType: file.type, fileExt: file.ext,
+    subject: fields.subject || '', itemTitles: fields.topics || [] };
   const uploaded = [];
   try {
     uploaded.push(doc.pdfFileId = await storage.put(uploadName(doc.refNumber, file.ext), file.buffer, file.mime));
@@ -278,12 +287,12 @@ function fromJson(j) {
   const src = j && j.format === 'aps-quotation' && j.quotation;
   if (!src || typeof src !== 'object' || !store.isId(src._id)) throw new V.ValidationError('not an APS quotation file');
   if (j.kind === 'upload') {
-    const f = uploadFields({ refNumber: src.refNumber, companyName: src.customer?.name, projectName: src.projectName });
+    const f = uploadFields({ refNumber: src.refNumber, companyName: src.customer?.name, projectName: src.projectName, subject: src.subject, topics: src.topics });
     const createdAt = iso(src.createdAt);
     const ext = src.fileExt === undefined ? 'pdf' : String(src.fileExt);
     if (!U.TYPES[ext]) throw new V.ValidationError(`file type .${ext.slice(0, 10)} is not allowed`);
     return { _id: src._id, refNumber: f.refNumber, customer: { name: f.companyName }, projectName: f.projectName, date: /^\d{4}-\d{2}-\d{2}$/.test(src.date) ? src.date : createdAt.slice(0, 10),
-      createdAt, updatedAt: createdAt, source: 'upload', fileType: U.typeOf(ext), fileExt: ext, ...(Number.isFinite(src.pdfSize) && { pdfSize: src.pdfSize }) };
+      createdAt, updatedAt: createdAt, source: 'upload', fileType: U.typeOf(ext), fileExt: ext, subject: f.subject, itemTitles: f.topics, ...(Number.isFinite(src.pdfSize) && { pdfSize: src.pdfSize }) };
   }
   const items = Array.isArray(src.items) ? src.items : [];
   const data = V.quotation({ ...src, items: items.map((it) => ({ ...it, images: [] })) }, null);

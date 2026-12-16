@@ -70,6 +70,7 @@ Developer mode: `cd backend; npm run dev` and, in another window, `cd frontend; 
 * **Edit** never changes the quotation you opened: **Save as new revision (400_1)** creates a new quotation with its own number, PDF, JSON and picture copies. Editing 400 again gives 400_2; editing 400_1 gives the next free number of 400. Quotation numbers are unique.
 * **Delete** (admin only) moves every Drive file of the quotation (PDF, JSON copy, pictures) to the Drive trash (recoverable for 30 days), then deletes its MongoDB record. A file already gone from Drive counts as deleted; if Drive cannot be reached, nothing is deleted. Other revisions are separate quotations and stay.
 * **All Quotations > Restore from Drive** re-creates quotations (also added PDFs) that are missing in MongoDB from the JSON copies in Drive.
+* **Search** (All Quotations) finds the quotation number (from its start), the company, the project, the subject line and every item's title (anywhere in the text, case ignored). Results are in number order (1, 1_1, 2, 10); a result found by an item title or the subject says so ("Matched: Item 2 - GUTTER", "Matched: Subject"). For this MongoDB keeps the subject and the item titles of quotations made in the app (no prices or other content). Quotations saved before that get them once with `cd backend ; node scripts/backfill-search-fields.js` (dry run: only counts and reports) and then `node scripts/backfill-search-fields.js --apply`. It reads each quotation's JSON copy in Drive, never deletes anything and skips added files.
 
 ## 2. The PDF
 

@@ -86,7 +86,7 @@ const ZIP_DOC = (part, t = '') => Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 
 const OLE_DOC = (t = '') => Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('....' + t)]);
 const data = async (id) => (await j('GET', `/quotations/${id}/data`)).json();
 // What a MongoDB record of a quotation may contain: only searchable data, state and Drive file IDs.
-const RECORD_FIELDS = new Set(['_id', 'refNumber', 'date', 'customer', 'projectName', 'grandTotal', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfStatus', 'pdfMessage', 'pdfSavedAt', 'pdfFileId', 'jsonFileId', 'pictures', 'pdfSize', 'fileType', 'fileExt', 'previewFileId', 'previewMessage', 'seq', 'sortKey', 'refKey', '__v']);
+const RECORD_FIELDS = new Set(['_id', 'refNumber', 'date', 'customer', 'projectName', 'grandTotal', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfStatus', 'pdfMessage', 'pdfSavedAt', 'pdfFileId', 'jsonFileId', 'pictures', 'pdfSize', 'fileType', 'fileExt', 'previewFileId', 'previewMessage', 'subject', 'itemTitles', 'seq', 'sortKey', 'refKey', '__v']);
 const assertSlim = (rec) => { for (const k of Object.keys(rec)) assert.ok(RECORD_FIELDS.has(k), 'unexpected field in MongoDB: ' + k); assert.deepEqual(Object.keys(rec.customer), ['name']); };
 const az = (names) => [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 
@@ -612,4 +612,86 @@ test('Office preview: a failed or timed-out conversion keeps the original; Creat
     assert.equal((await j('DELETE', '/quotations/' + id)).status, 200, no); assert.equal(await store.get(id), null); assert.deepEqual(liveFilesOf(no), [], no);
   }
   assert.deepEqual(tempsLeft(), []);
+});
+
+test('search by item title and subject: partial, case-insensitive, natural number order, "matched"; MongoDB keeps only the texts; a revision has its own', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const it = (workTitle, o = {}) => ({ qty: '1', unit: 'Nos', rate: '100', materialName: 'MS Pipe', workTitle, description: 'secret detail ' + workTitle, ...o });
+  const mk = async (no, items, o = {}) => { const r = await j('POST', '/quotations', body({ refNumber: no, customer: { name: 'Search Co', address: '', mobile: '' }, projectName: 'Plain', items, ...o })); assert.equal(r.status, 201, no); return r.json(); };
+  const t10 = await mk('ST10', [it(''), it('  GUTTER  ')], { subject: 'Quotation for roof work' });
+  await mk('ST2', [it('Gutter cleaning')]);
+  await mk('ST1', [it('')]);
+  // MongoDB: the subject and the titles in item order (an item without a title keeps its place), trimmed; no prices or descriptions
+  const rec = await store.get(t10._id); assertSlim(rec);
+  assert.deepEqual(rec.itemTitles, ['', 'GUTTER']); assert.equal(rec.subject, 'Quotation for roof work');
+  assert.equal(rec.items, undefined); assert.ok(!JSON.stringify(rec).includes('secret detail'));
+  const search = async (q) => (await (await j('GET', '/quotations?q=' + encodeURIComponent(q))).json()).rows.filter((r) => r.refNumber.startsWith('ST'));
+  // partial and case-insensitive; results in natural number order (ST2 before ST10)
+  for (const q of ['gut', 'GUT', 'gUtTeR']) {
+    const rows = await search(q);
+    assert.deepEqual(rows.map((r) => r.refNumber), ['ST2', 'ST10'], q);
+    assert.deepEqual(rows.map((r) => r.matched), [{ kind: 'title', item: 1, title: 'Gutter cleaning' }, { kind: 'title', item: 2, title: 'GUTTER' }], q);
+    assert.equal(rows[0].itemTitles, undefined); assert.equal(rows[0].subject, undefined); // only "matched" is sent
+  }
+  let rows = await search('ROOF'); assert.deepEqual(rows.map((r) => [r.refNumber, r.matched]), [['ST10', { kind: 'subject' }]]);
+  // a match on the number, company or project needs no "matched" line
+  rows = await search('st1'); assert.deepEqual(rows.map((r) => r.refNumber), ['ST1', 'ST10']); assert.ok(rows.every((r) => r.matched === undefined));
+  rows = await search('search co'); assert.deepEqual(rows.map((r) => r.refNumber), ['ST1', 'ST2', 'ST10']); assert.ok(rows.every((r) => r.matched === undefined));
+  // the default subject is searchable too
+  rows = await search('for fabrication'); assert.deepEqual(rows.map((r) => [r.refNumber, r.matched?.kind]), [['ST1', 'subject'], ['ST2', 'subject']]);
+  // plain text, never a pattern
+  for (const q of ['gut.*', '(gut', '[a-z]+', '\\']) { const r = await j('GET', '/quotations?q=' + encodeURIComponent(q)); assert.equal(r.status, 200, q); assert.equal((await r.json()).rows.length, 0, q); }
+  // no search: newest first, no "matched"
+  const plain = (await (await j('GET', '/quotations?limit=3')).json()).rows; assert.equal(plain[0].refNumber, 'ST1'); assert.ok(plain.every((r) => r.matched === undefined && r.itemTitles === undefined));
+  // a revision gets its own titles and subject; the original keeps its own
+  const rev = await (await j('PUT', '/quotations/' + t10._id, body({ items: [it('DOWNPIPE')], subject: 'Revised subject' }))).json();
+  assert.equal(rev.refNumber, 'ST10_1');
+  assert.deepEqual((await store.get(rev._id)).itemTitles, ['DOWNPIPE']); assert.equal((await store.get(rev._id)).subject, 'Revised subject');
+  assert.deepEqual((await store.get(t10._id)).itemTitles, ['', 'GUTTER']);
+  assert.deepEqual((await search('downpipe')).map((r) => r.refNumber), ['ST10_1']);
+  assert.deepEqual((await search('gutter')).map((r) => r.refNumber), ['ST2', 'ST10']);
+  // too long titles / subject are refused like before
+  assert.equal((await j('POST', '/quotations', body({ refNumber: 'ST-LONG', items: [it('x'.repeat(201))] }))).status, 400);
+  assert.equal((await j('POST', '/quotations', body({ refNumber: 'ST-LONG', subject: 'x'.repeat(201) }))).status, 400);
+});
+
+test('backfill of the search fields: dry run counts only; --apply fills them from the JSON in Drive; missing/damaged JSON and uploads are left alone', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const { backfillSearchFields } = require('../src/backfill');
+  const now = new Date().toISOString();
+  const jsonOf = (no, subject, titles) => Buffer.from(JSON.stringify({ format: 'aps-quotation', version: 1, quotation: { refNumber: no, subject, items: titles.map((w) => ({ workTitle: w, rate: '999', description: 'not for MongoDB' })) } }));
+  const old = async (no, jsonFileId, extra = {}) => store.insertRaw({ _id: require('crypto').randomUUID(), refNumber: no, date: '2026-01-01', customer: { name: 'Old Co' }, projectName: '', grandTotal: '1.00', createdAt: now, updatedAt: now, source: 'app', pdfStatus: 'pending', ...(jsonFileId && { jsonFileId }), ...extra });
+  const a = await old('BF1', await storage.put('Q-BF1.json', jsonOf('BF1', 'QUOTATION FOR FABRICATION WORK', ['GUTTER', ' Railing '])));
+  const b = await old('BF2', 'fake-file-gone');
+  const c = await old('BF3', await storage.put('Q-BF3.json', Buffer.from('{ damaged'), 'application/json'));
+  const legacy = await old('BF4', null, { items: [{ workTitle: 'Old gate', rate: '5' }], subject: 'Legacy subject' }); // data still in MongoDB
+  const up = await store.insertRaw({ _id: require('crypto').randomUUID(), refNumber: 'BF5', date: '2026-01-01', customer: { name: 'Old Co' }, projectName: 'P', createdAt: now, updatedAt: now, source: 'upload', pdfStatus: 'ok', fileType: 'word', fileExt: 'docx' });
+  const before = await store.models.Quotation.find({}).lean();
+  // dry run: counts and reports, changes nothing
+  const lines = []; const dry = await backfillSearchFields({ log: (l) => lines.push(l) });
+  assert.equal(dry.applied, false); assert.ok(dry.changed >= 2, 'BF1 and BF4 would change');
+  assert.ok(dry.missingJson.includes('BF2')); assert.ok(dry.unreadable.includes('BF3')); assert.ok(!dry.missingJson.includes('BF5') && !dry.unreadable.includes('BF5'));
+  assert.ok(dry.uploadsSkipped >= 1); assert.ok(lines.some((l) => /BF2/.test(l)) && lines.some((l) => /BF3/.test(l)));
+  assert.deepEqual(await store.models.Quotation.find({}).lean(), before, 'a dry run changes nothing');
+  assert.equal((await store.get(a._id)).itemTitles, undefined);
+  // apply: fills the two fields, nothing else changes, nothing is deleted
+  const done = await backfillSearchFields({ apply: true });
+  assert.equal(done.applied, true); assert.equal(done.changed, dry.changed);
+  const A = await store.get(a._id); assert.deepEqual(A.itemTitles, ['GUTTER', 'Railing']); assert.equal(A.subject, 'QUOTATION FOR FABRICATION WORK');
+  assert.equal(A.items, undefined); assert.ok(!JSON.stringify(A).includes('not for MongoDB')); assert.equal(A.grandTotal, '1.00');
+  assert.deepEqual((await store.get(legacy._id)).itemTitles, ['Old gate']); assert.equal((await store.get(legacy._id)).subject, 'Legacy subject');
+  assert.equal((await store.get(b._id)).itemTitles, undefined); assert.equal((await store.get(c._id)).itemTitles, undefined);
+  assert.equal((await store.get(up._id)).itemTitles, undefined); assert.equal((await store.get(up._id)).subject, undefined);
+  assert.equal(await store.models.Quotation.countDocuments(), before.length);
+  assert.ok(drive.files.get(a.jsonFileId) && !drive.files.get(a.jsonFileId).trashed); // Drive untouched
+  // now found by title; a second run has nothing left to do
+  const found = (await (await j('GET', '/quotations?q=railing')).json()).rows; assert.deepEqual(found.map((r) => [r.refNumber, r.matched]), [['BF1', { kind: 'title', item: 2, title: 'Railing' }]]);
+  assert.equal((await backfillSearchFields()).changed, 0);
+  // Drive down: reported per quotation, nothing changed
+  await store.models.Quotation.updateOne({ _id: a._id }, { $unset: { itemTitles: 1, subject: 1 } });
+  drive.fail = true; const down = await backfillSearchFields({ apply: true }); drive.fail = false;
+  assert.ok(down.driveErrors.some((x) => x.no === 'BF1' && /simulated outage/.test(x.reason))); assert.equal((await store.get(a._id)).itemTitles, undefined);
+  for (const d of [a, b, c, legacy, up]) await store.remove(d._id);
 });

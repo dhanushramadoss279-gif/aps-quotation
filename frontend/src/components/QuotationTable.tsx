@@ -3,6 +3,7 @@ import { Cloud, CloudOff, FileText, FileUp, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react';
 import { api, FileType, PdfStatus, Row } from '../api';
 import { isOfficeFile, viewerPath } from '../lib/pdfView';
+import { matchedText } from '../lib/labels';
 import { inr } from '../lib/money';
 import { Modal, Spinner, useToast } from '../lib/ui';
 import { useAuth } from '../lib/auth';
@@ -36,7 +37,8 @@ export default function QuotationTable({ rows, onChanged }: { rows: Row[]; onCha
         <div className="min-w-0 flex-1"><div className="flex items-center gap-2 flex-wrap"><Link to={`/q/${r._id}`} className="font-semibold text-secondary hover:underline">{r.refNumber}</Link><span className="text-muted text-sm">| {fmt(r.date)}</span><DriveBadge status={r.pdfStatus} />
           {r.source === 'upload' && <UploadedBadge fileType={r.fileType} />}
           {r.revisionOf && <span className="text-[11px] text-muted">revision of {r.baseNo}</span>}</div>
-          <div className="text-sm truncate">{r.customer?.name}{r.projectName ? ` - ${r.projectName}` : ''}</div></div>
+          <div className="text-sm truncate">{r.customer?.name}{r.projectName ? ` - ${r.projectName}` : ''}</div>
+          {r.matched && <div className="text-xs text-secondary truncate" title={matchedText(r.matched)}>{matchedText(r.matched)}</div>}</div>
         <div className="font-semibold tabular-nums sm:w-36 sm:text-right">{r.source === 'upload' || r.grandTotal === undefined ? '' : `₹ ${inr(r.grandTotal)}`}</div>
         <div className="flex gap-1.5"><Link to={viewerPath(r._id)} className="btn btn-ghost btn-sm" aria-label={`Open ${r.refNumber}`} title={r.source === 'upload' && r.fileType && r.fileType !== 'pdf' ? `Show the ${FILE_LABEL[r.fileType]} file in the app (as a PDF preview)` : 'Show the PDF in the app'}><FileText size={13} />Open</Link>
           {r.source === 'upload'

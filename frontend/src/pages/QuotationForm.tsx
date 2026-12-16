@@ -13,6 +13,7 @@ import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } fro
 import PdfViewer from '../lib/PdfViewer';
 import { useUnsavedChanges } from '../lib/nav';
 import { changedSince } from '../lib/navLogic';
+import { itemHeading } from '../lib/labels';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // Sheets are measured in sq mt or sq ft (1 sq mt = 10.7639 sq ft). Returns the same area in the other unit, or null.
@@ -61,7 +62,7 @@ type Form = Omit<Quotation, 'company' | 'subtotal' | 'gstAmount' | 'grandTotal' 
 /** A quotation that is saved in MongoDB but whose PDF is not yet in Google Drive. */
 type Pending = { id: string; refNumber: string; blob: Blob; q: Quotation; message: string };
 
-function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial, onAddFinish, onRemoveFinish }: { it: Item; n: number; materials: Material[]; finishes: Finish[]; onAddFinish: (name: string) => void; onRemoveFinish?: (f: Finish) => void; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial?: (m: Material) => void }) {
+export function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove, canRemove, onAddMaterial, onRemoveMaterial, onAddFinish, onRemoveFinish }: { it: Item; n: number; materials: Material[]; finishes: Finish[]; onAddFinish: (name: string) => void; onRemoveFinish?: (f: Finish) => void; defaultSpec: string; onChange: (p: Partial<Item>) => void; onRemove: () => void; canRemove: boolean; onAddMaterial: (it: Item) => void; onRemoveMaterial?: (m: Material) => void }) {
   const toast = useToast(); const file = useRef<HTMLInputElement>(null);
   const ls = isLumpSum(it.unit);
   const manual = isManualAmount(it); // quantity is not a plain number: the amount is typed by hand
@@ -72,8 +73,10 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
   };
   return (
     <section className="card p-4">
-      <div className="flex items-center justify-between mb-3"><h3 className="font-semibold text-primary">Item {n}</h3>{canRemove && <button className="btn btn-danger btn-sm" onClick={onRemove}><Trash2 size={13} />Remove</button>}</div>
+      <div className="flex items-center justify-between gap-2 mb-3"><h3 className="font-semibold text-primary min-w-0 break-words">{itemHeading(n, it.workTitle)}</h3>{canRemove && <button className="btn btn-danger btn-sm shrink-0" onClick={onRemove}><Trash2 size={13} />Remove</button>}</div>
       <div className="grid sm:grid-cols-6 gap-3">
+        {/* The item's topic first. Printed on the PDF in bold where it always was. */}
+        <Field label="Title (optional)" className="sm:col-span-6"><input className="input" value={it.workTitle} maxLength={200} onChange={(e) => onChange({ workTitle: e.target.value })} placeholder="e.g. GUTTER" /></Field>
         <div className="sm:col-span-4"><MaterialPicker value={it.materialName} grade={it.grade} workTitle={it.workTitle} materials={materials}
           onType={(v) => onChange({ materialName: v })}
           onPick={(m) => onChange({ materialName: m.name, grade: m.grade || it.grade, workTitle: m.workTitle || it.workTitle, unit: m.unit || it.unit })}
@@ -85,7 +88,6 @@ function ItemCard({ it, n, materials, finishes, defaultSpec, onChange, onRemove,
         <ListPicker label="Finish" value={it.finish} items={finishes} placeholder="Pick or type"
           onType={(v) => onChange({ finish: v })} onPick={(f) => onChange({ finish: f.name })} onAdd={() => onAddFinish(it.finish)} onRemove={onRemoveFinish} />
         </div>
-        <Field label="Work title (optional, bold on PDF)" className="sm:col-span-6"><input className="input" value={it.workTitle} onChange={(e) => onChange({ workTitle: e.target.value })} placeholder="e.g. GUTTER" /></Field>
         <Field label="Description (one line per entry)" className="sm:col-span-6"><textarea className="input" rows={3} value={it.description} onChange={(e) => onChange({ description: e.target.value })} placeholder="Extra material lines or details" /></Field>
         <div className="sm:col-span-6 flex flex-wrap gap-x-6 gap-y-2 items-center text-sm">
           <label className="flex items-center gap-2">List style <select className="input !w-auto" value={it.listStyle} onChange={(e) => onChange({ listStyle: e.target.value as Item['listStyle'] })}><option value="number">1. 2. 3.</option><option value="alpha">a) b) c)</option><option value="none">No numbering</option></select></label>

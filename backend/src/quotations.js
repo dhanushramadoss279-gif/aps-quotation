@@ -45,7 +45,18 @@ const nothingSaved = (e) => httpErr(e.status === 503 ? 503 : 502, `Could not sav
 const discard = (ids) => Promise.allSettled(ids.filter(Boolean).map((id) => storage.remove(id, { permanent: true })));
 
 // ---------- what MongoDB keeps and what the API sends
-const INDEX = (q) => ({ refNumber: q.refNumber, date: q.date, customer: { name: q.customer.name }, projectName: q.projectName || '', grandTotal: q.grandTotal });
+/**
+ * What search needs besides number, company and project: the subject line and every item's title (its work title,
+ * in item order; an item without a title keeps its place as ""). Only these texts: no prices, descriptions or other
+ * content. Trimmed and length-limited like the form (subject 200, title 200, at most 60 items).
+ */
+const SEARCH_MAX = { subject: 200, title: 200, items: 60 };
+const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+function searchFields(q) {
+  const items = Array.isArray(q && q.items) ? q.items.slice(0, SEARCH_MAX.items) : [];
+  return { subject: text(q && q.subject, SEARCH_MAX.subject), itemTitles: items.map((it) => text(it && it.workTitle, SEARCH_MAX.title)) };
+}
+const INDEX = (q) => ({ refNumber: q.refNumber, date: q.date, customer: { name: q.customer.name }, projectName: q.projectName || '', grandTotal: q.grandTotal, ...searchFields(q) });
 const META = ['_id', 'refNumber', 'date', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfMessage', 'pdfSize', 'grandTotal', 'projectName'];
 /** The record as the API shows it: no Drive file IDs. An added file also has fileType and fileExt. */
 function meta(doc) {
@@ -56,7 +67,7 @@ function meta(doc) {
 const rowToApi = (r) => { const { fileExt, fileType, previewFileId, previewMessage, ...rest } = r; const upload = r.source === 'upload'; return { ...rest, source: upload ? 'upload' : 'app', pdfStatus: r.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(r)), ...(upload && isOffice(r) && { preview: previewFileId ? 'ok' : 'missing' }) }; };
 /** Pictures as the API shows them ({ id, mime }; the content comes from the image endpoint). */
 const picRefs = (items) => (items || []).map((it) => ({ ...it, images: (it.images || []).map((p) => ({ id: String(p.id), mime: p.mime })) }));
-const INTERNAL = ['pdfFileId', 'jsonFileId', 'previewFileId', 'pictures', 'seq', 'sortKey', 'refKey', 'pdfSavedAt', '__v'];
+const INTERNAL = ['pdfFileId', 'jsonFileId', 'previewFileId', 'itemTitles', 'pictures', 'seq', 'sortKey', 'refKey', 'pdfSavedAt', '__v'];
 /** The full quotation q with the record's current state (number, PDF status, revision link); no Drive IDs. */
 function withMeta(q, doc) {
   const out = { ...q, ...meta(doc), customer: q.customer || meta(doc).customer, items: picRefs(q.items) };
@@ -313,4 +324,4 @@ async function restoreFromDrive() {
   return result;
 }
 
-module.exports = { meta, rowToApi, saveQuotation, loadQuotation, savePdf, uploadFields, addUploaded, createPreview, isOffice, previewName, tempName, PREVIEW_MISSING, findPicture, fileIds, removeFiles, restoreFromDrive, fromJson, jsonFor, pdfName, jsonName, uploadName, fileKind, NOT_CONFIGURED };
+module.exports = { searchFields, SEARCH_MAX, meta, rowToApi, saveQuotation, loadQuotation, savePdf, uploadFields, addUploaded, createPreview, isOffice, previewName, tempName, PREVIEW_MISSING, findPicture, fileIds, removeFiles, restoreFromDrive, fromJson, jsonFor, pdfName, jsonName, uploadName, fileKind, NOT_CONFIGURED };

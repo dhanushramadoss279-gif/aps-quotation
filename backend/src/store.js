@@ -30,6 +30,7 @@ const Setting = mongoose.model('Setting', new Schema({ _id: String, company: Obj
 //   pdfFileId, jsonFileId, pictures [{ id, mime, fileId }], pdfSize (uploaded files), fileType + fileExt (uploaded files:
 //   pdf | word | ppt | excel and the extension; none = an uploaded PDF), previewFileId + previewMessage (the PDF
 //   preview of an added Word/PowerPoint/Excel file, or why it is missing),
+//   subject + itemTitles (app quotations: the subject line and each item's title, only for search),
 //   seq (creation order, tie-break), sortKey (natural number order), refKey (lower-case number, for prefix search).
 // Quotations saved before this design may still hold their full data (items, notes, ...); they are read as they are.
 // The unique index on refNumber (the quotation number) is managed in ensureRefIndex(), not here.
@@ -147,7 +148,7 @@ async function insert(data) {
 }
 
 // ---------- list: newest first, or (with a search term) natural number order; paged with a cursor
-const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, fileType: 1, fileExt: 1, previewFileId: 1, seq: 1, sortKey: 1 };
+const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, fileType: 1, fileExt: 1, previewFileId: 1, subject: 1, itemTitles: 1, seq: 1, sortKey: 1 };
 const ORDER = {
   newest: [['createdAt', -1], ['seq', -1]],
   number: [['sortKey', 1], ['createdAt', 1], ['seq', 1]],
@@ -166,8 +167,26 @@ function decodeCursor(mode, cursor) {
 function afterCursor(mode, v) {
   return { $or: ORDER[mode].map(([field, dir], i) => ({ ...Object.fromEntries(ORDER[mode].slice(0, i).map(([f], k) => [f, v[k]])), [field]: { [dir < 0 ? '$lt' : '$gt']: v[i] } })) };
 }
-/** The search: the quotation number STARTS with the term (so "1" finds 1, 1_1, 10, 11 but not 2_1); company or project CONTAIN it. */
-const searchFilter = (q) => ({ $or: [{ refKey: { $regex: '^' + esc(q.toLowerCase()) } }, { 'customer.name': { $regex: esc(q), $options: 'i' } }, { projectName: { $regex: esc(q), $options: 'i' } }] });
+/**
+ * The search: the quotation number STARTS with the term (so "1" finds 1, 1_1, 10, 11 but not 2_1); company, project,
+ * the subject line or any item title CONTAIN it (case ignored). The term is escaped: it is always plain text.
+ * Only these short fields are read, so a full scan of 6000+ records stays fast; the number part uses its index.
+ */
+const searchFilter = (q) => {
+  const has = { $regex: esc(q), $options: 'i' };
+  return { $or: [{ refKey: { $regex: '^' + esc(q.toLowerCase()) } }, { 'customer.name': has }, { projectName: has }, { subject: has }, { itemTitles: has }] };
+};
+/**
+ * Why a search result was found, when it is not visible in the row itself: { kind: 'title', item, title } for an
+ * item title, { kind: 'subject' } for the subject line; nothing when the number, company or project matches.
+ */
+function matchedBy(row, q) {
+  const t = q.toLowerCase(); const has = (v) => typeof v === 'string' && v.toLowerCase().includes(t);
+  if (String(row.refKey ?? row.refNumber ?? '').toLowerCase().startsWith(t) || has(row.customer?.name) || has(row.projectName)) return undefined;
+  const i = (row.itemTitles || []).findIndex(has);
+  if (i >= 0) return { kind: 'title', item: i + 1, title: row.itemTitles[i] };
+  return has(row.subject) ? { kind: 'subject' } : undefined;
+}
 
 module.exports = {
   models: { Material, Finish, Setting, Quotation, Counter },
@@ -219,7 +238,8 @@ module.exports = {
     const rows = await Quotation.find(parts.length ? { $and: parts } : {}, LIST_FIELDS).sort(Object.fromEntries(ORDER[mode])).limit(limit + 1).lean();
     const more = rows.length > limit; const page = rows.slice(0, limit);
     const nextCursor = more ? encodeCursor(mode, page[page.length - 1]) : null;
-    return { rows: page.map(({ seq, sortKey, ...r }) => r), nextCursor }; // eslint-disable-line no-unused-vars
+    // subject and item titles are only for search: sent as "matched" (what was found), not as such
+    return { rows: page.map(({ seq, sortKey, subject, itemTitles, ...r }) => { const m = q ? matchedBy({ ...r, subject, itemTitles }, q) : undefined; return m ? { ...r, matched: m } : r; }), nextCursor }; // eslint-disable-line no-unused-vars
   },
   get: async (id) => { if (!isId(id)) return null; await db(); return Quotation.findById(id).lean(); },
   /** Saves a new quotation. 409 when the number is already used. */

@@ -1,4 +1,5 @@
 import type { Quotation, Company, Item } from './lib/types';
+import type { Matched } from './lib/labels';
 
 // Login token from POST /api/login. Kept in sessionStorage (gone when the tab closes), sent on every request.
 // The role stored next to it only decides which buttons are shown; the server checks the role inside the signed token.
@@ -51,7 +52,7 @@ export type Source = 'app' | 'upload';
 export type FileType = 'pdf' | 'word' | 'ppt' | 'excel';
 /** Added Word / PowerPoint / Excel file only: 'ok' = a PDF preview can be shown, 'missing' = only the original can be downloaded. */
 export type PreviewState = 'ok' | 'missing';
-export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source; fileType?: FileType; fileExt?: string; preview?: PreviewState }
+export interface Row { _id: string; refNumber: string; date: string; customer: { name: string }; projectName?: string; grandTotal?: string; createdAt: string; pdfStatus: PdfStatus; revisionOf?: string; baseNo?: string; source: Source; fileType?: FileType; fileExt?: string; preview?: PreviewState; matched?: Matched }
 export interface ListPage { total: number; rows: Row[]; nextCursor: string | null }
 /** The record of a quotation (no quotation data): what the view page needs. */
 export type QuotationMeta = Row & { pdfMessage?: string; pdfSize?: number; previewMessage?: string };

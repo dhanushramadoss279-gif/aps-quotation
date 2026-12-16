@@ -78,10 +78,69 @@ const quotation = (items, o = {}) => pdf.recompute({
   refNumber: 'SZ1', date: '2026-12-16', subject: 'QUOTATION FOR FABRICATION WORK', customer: { name: 'Test Co', address: '', mobile: '' }, projectName: '', projectAddress: '',
   items: items.map((it) => ({ ...types.blankItem(), materialName: 'MS Pipe', ...it })), gstPercent: '0', notes: '', company: defaults.company(), subtotal: '0', gstAmount: '0', grandTotal: '0', ...o,
 });
-/** All text of page 1, line by line. */
-const pdfText = async (q) => (await text.linesFromPdf(pdfjs, new Uint8Array(pdf.buildQuotationPdf(q).output('arraybuffer')), 1)).map((l) => l.text).join('\n');
+/** The text lines of every page as pdf.js reads them back (y in points from the bottom, x from the left). */
+const pdfLines = async (q) => text.linesFromPdf(pdfjs, new Uint8Array(pdf.buildQuotationPdf(q).output('arraybuffer')), 20);
+const pdfText = async (q) => (await pdfLines(q)).map((l) => l.text).join('\n');
+/** The segment that starts with s (and its line). */
+const seg = (lines, s) => { for (const l of lines) for (const g of l.segments) if (g.text.startsWith(s)) return { ...g, line: l }; return null; };
 
-test('PDF: one size row prints as before, several as a) b) ..., the unit is next to the quantity, a typed amount is printed and totalled', async () => {
+test('PDF: size rows are stacked one per line under the material line (1, 3 and 10 rows), labels in one column, texts in the next', async () => {
+  for (const n of [1, 3, 10]) {
+    const sizes = Array.from({ length: n }, (_, i) => `${(i + 1) * 10}X${(i + 1) * 5}`);
+    const lines = await pdfLines(quotation([{ sizes, qty: '475', unit: 'kgs', rate: '160' }]));
+    const t = lines.map((l) => l.text).join('\n');
+    assert.doesNotMatch(t, /Size: [^\n]*,/, 'not side by side'); // the old inline "a) 10X10, b) 50x50"
+    const rowsSeen = sizes.map((v, i) => seg(lines, `${types.sizeLabel(i)} ${v}`) ?? seg(lines, `Size: ${types.sizeLabel(i)} ${v}`));
+    rowsSeen.forEach((r, i) => assert.ok(r, `row ${types.sizeLabel(i)} ${sizes[i]} on its own line (n=${n})`));
+    const ys = rowsSeen.map((r) => r.line.y);
+    for (let i = 1; i < ys.length; i++) assert.ok(ys[i] < ys[i - 1] - 8, `row ${i + 1} below row ${i}`); // one line each, in order
+    assert.match(t, /^1\. MS Pipe$/m); // the size is no longer inside the material line
+    // Qty/Rate/Amount stay on the item's first line, in their columns
+    const qty = seg(lines, '475 kgs'); assert.ok(qty && qty.x > 330, 'qty in its column');
+  }
+});
+
+test('PDF: a long size row wraps inside the Description column, indented under its own text', async () => {
+  const long = 'Main frame 100 x 50 x 3 mm rectangular hollow section with 4 nos base plates of 150 x 150 x 10 mm and anchor fasteners as per drawing';
+  const lines = await pdfLines(quotation([{ sizes: ['10X10', long, '50x50'], qty: '2 sets', unit: 'Nos', rate: '0', amount: '45000' }]));
+  const a = seg(lines, 'Size: a) 10X10'); const c = seg(lines, 'c) 50x50'); const b = lines.find((l) => l.text.includes('b) Main frame'));
+  assert.ok(a && b && c, 'all three rows printed');
+  const bi = lines.indexOf(b); const wrapped = lines.slice(bi + 1, lines.indexOf(c.line));
+  assert.ok(wrapped.length >= 1, 'the long row wraps');
+  const labelX = c.x; assert.ok(Math.abs(b.segments[0].x - labelX) < 1, 'labels b) and c) in one column');
+  // the wrapped lines start where the row text starts (past the label), all at the same x
+  for (const w of wrapped) { assert.ok(w.segments[0].x > labelX + 5, 'wrapped line indented past the label'); assert.ok(Math.abs(w.segments[0].x - wrapped[0].segments[0].x) < 1); }
+  for (const l of [b, ...wrapped]) for (const g of l.segments) if (!/^2 sets|^45000/.test(g.text)) assert.ok(g.x + g.text.length * 2 < 340, 'stays inside the Description column: ' + g.text);
+  assert.ok(seg(lines, '2 sets Nos') && seg(lines, '45000.00'), 'qty and amount where they belong');
+});
+
+test('PDF: an item taller than a page continues on the next page: every row once, nothing below the page body or in the footer', async () => {
+  const sizes = Array.from({ length: 40 }, (_, i) => `Stringer part ${i + 1}: 150 x 75 x 5 mm channel, cut and welded to the landing plate as per drawing`);
+  const q = quotation([{ materialName: 'Staircase', sizes, qty: '1 set', unit: 'Nos', rate: '0', amount: '185000' }, { materialName: 'Handrail', sizes: ['50 NB pipe'], qty: '60', unit: 'rft', rate: '650' }]);
+  const lines = await pdfLines(q);
+  const pages = new Set(lines.map((l) => l.page)); assert.ok(pages.size >= 2, 'more than one page');
+  sizes.forEach((v, i) => {
+    const hits = lines.filter((l) => l.text.includes(`Stringer part ${i + 1}:`));
+    assert.equal(hits.length, 1, `row ${i + 1} printed exactly once`);
+  });
+  const rowPages = sizes.map((_, i) => lines.find((l) => l.text.includes(`Stringer part ${i + 1}:`)).page);
+  assert.ok(rowPages[0] < rowPages[39], 'the rows continue on a later page');
+  // the body ends 44 pt above the page bottom; only the page label ("Page x of N") and the last page's footer are lower
+  for (const l of lines) if (/Stringer|welded|Handrail|Size:/.test(l.text)) assert.ok(l.y > 50, `"${l.text.slice(0, 30)}" is above the page bottom (y=${l.y.toFixed(1)})`);
+  // a row and its wrapped line stay on the same page
+  for (let i = 0; i < 40; i++) { const l = lines.find((x) => x.text.includes(`Stringer part ${i + 1}:`)); const next = lines[lines.indexOf(l) + 1]; assert.equal(next.page, l.page, `row ${i + 1} not split`); assert.match(next.text, /welded/); }
+  assert.match(lines.map((l) => l.text).join('\n'), /GRAND TOTAL/);
+});
+
+test('PDF: an old quotation (single size string, numeric quantity) prints its size as it is, on its own line', async () => {
+  const old = quotation([{ size: '10 X 10 (sq ft)', sizes: undefined, qty: '100', unit: 'sq ft', rate: '5', amount: '500.00' }]);
+  assert.equal(old.items[0].amount, '500.00');
+  const t = await pdfText(old);
+  assert.match(t, /^Size: 10 X 10 \(sq ft\)$/m);
+  assert.match(t, /100 sq ft\s+5\s+500\.00/);
+});
+
+test('PDF: Qty with unit, Ls and typed amounts are printed and totalled', async () => {
   const q = quotation([
     { sizes: ['10X10'], qty: '475', unit: 'kgs', rate: '160' },
     { sizes: ['10X10', '50x50', ''], qty: '2 sets', unit: 'Nos', rate: '100', amount: '1234.5' },
@@ -90,18 +149,8 @@ test('PDF: one size row prints as before, several as a) b) ..., the unit is next
   assert.deepEqual(q.items.map((i) => i.amount), ['76000.00', '1234.50', '20000.00']);
   assert.equal(q.grandTotal, '97234.50');
   const t = await pdfText(q);
-  assert.match(t, /MS Pipe \(Size: 10X10\)/);
-  assert.match(t, /MS Pipe \(Size: a\) 10X10, b\) 50x50\)/);
   assert.match(t, /475 kgs\s+160\s+76000\.00/);
   assert.match(t, /2 sets Nos\s+100\s+1234\.50/);
   assert.match(t, /Ls\s+20000\.00/);
   assert.match(t, /97,234\.50/);
-});
-
-test('PDF: an old quotation (single size string, numeric quantity) still prints its size as it was', async () => {
-  const old = quotation([{ size: '10 X 10 (sq ft)', sizes: undefined, qty: '100', unit: 'sq ft', rate: '5', amount: '500.00' }]);
-  assert.equal(old.items[0].amount, '500.00');
-  const t = await pdfText(old);
-  assert.match(t, /MS Pipe \(Size: 10 X 10 \(sq ft\)\)/);
-  assert.match(t, /100 sq ft\s+5\s+500\.00/);
 });

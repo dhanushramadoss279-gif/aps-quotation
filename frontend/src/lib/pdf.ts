@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { amountInWords, inr, isLumpSum, itemAmount, totals } from './money';
-import { filledSizes, normalizeItem, sizeLabel, type Item, type Quotation } from './types';
+import { sizeLabel, type Item, type Quotation } from './types';
 // Watermark: greyscale copy of the APS logo file (backend/assets/aps-logo.png, colour removed, nothing redrawn), inlined as a data URL.
 import WATERMARK from '../assets/aps-logo-watermark.png?inline';
 
@@ -24,6 +24,9 @@ const DEFAULT_GST_NO = '29ANDPA0238J1ZA';
 const WM_W = PW * 0.65, WM_OPACITY = 0.08; // watermark: 65% of the page width, 8% opacity
 const PAD = 8, DESC_W = COLS[1] - 2 * PAD;
 const FS = 8.5, LH = 11.5;
+// Table head and foot row heights (their minimum heights are one point less), and the height of the short rows a tall
+// item is cut into so it can continue on the next page.
+const HEAD_H = 26, FOOT_H = 23, SPLIT_H = 110;
 
 type Block = { h: number; draw: (doc: jsPDF, x: number, y: number) => void };
 
@@ -31,8 +34,15 @@ const ddmmyyyy = (iso: string) => { const [y, m, d] = (iso || '').slice(0, 10).s
 const lines = (doc: jsPDF, text: string, w: number) => (text ? doc.splitTextToSize(text, w) as string[] : []);
 // Qty column: the quantity with its unit ("475 kgs", "2 sets Nos"); a lump-sum item shows "Ls".
 const formatQty = (it: Item) => (isLumpSum(it.unit) ? 'Ls' : [it.qty, it.unit].map((x) => (x ?? '').trim()).filter(Boolean).join(' '));
-// Size in the material line: one row as it is ("10X10"), several as "a) 10X10, b) 50x50".
-const sizeText = (it: Item) => { const s = filledSizes(it); return s.length === 1 ? s[0] : s.map((v, i) => `${sizeLabel(i)} ${v}`).join(', '); };
+/**
+ * The size lines of an item, stacked under its material line: the rows a) b) c) ... in the order typed (empty rows
+ * left out). A quotation saved before the rows existed has one `size` text: printed as it is, without a label.
+ */
+export function sizeEntries(it: Pick<Item, 'sizes' | 'size'>): { label: string; text: string }[] {
+  if (Array.isArray(it.sizes)) return it.sizes.map((v) => String(v ?? '').trim()).filter(Boolean).map((text, i) => ({ label: sizeLabel(i), text }));
+  const old = typeof it.size === 'string' ? it.size.trim() : '';
+  return old ? [{ label: '', text: old }] : [];
+}
 
 function underlined(doc: jsPDF, text: string, x: number, y: number) {
   doc.text(text, x, y); const w = doc.getTextWidth(text); doc.setLineWidth(0.6); doc.line(x, y + 1.6, x + w, y + 1.6);
@@ -52,16 +62,43 @@ function describe(doc: jsPDF, it: Item): Block[] {
 
   if (it.workTitle.trim()) { text(it.workTitle.trim(), { bold: true, ul: true, size: 9 }); gap(5); }
 
-  const attrs = [['Grade', it.grade], ['Thickness', it.thickness], ['Size', sizeText(it)], ['Finish', it.finish]].filter(([, v]) => v.trim()).map(([k, v]) => `${k}: ${v.trim()}`);
+  const attrs = [['Grade', it.grade], ['Thickness', it.thickness], ['Finish', it.finish]].filter(([, v]) => (v ?? '').trim()).map(([k, v]) => `${k}: ${v.trim()}`);
   const matLine = it.materialName.trim() ? it.materialName.trim() + (attrs.length ? ` (${attrs.join(', ')})` : '') : attrs.join(', ');
-  const matLines = [matLine, ...it.description.split('\n').map((l) => l.trim())].filter(Boolean);
-  if (matLines.length) {
+  const sizes = sizeEntries(it);
+  // The first entry is the material line with its sizes stacked below it; then one entry per description line.
+  const entries = [{ text: matLine, sizes }, ...it.description.split('\n').map((l) => ({ text: l.trim(), sizes: [] as typeof sizes }))].filter((e) => e.text || e.sizes.length);
+  if (entries.length) {
     if (it.materialsHeading) { text('Using Materials:', { bold: true, ul: true }); gap(3); }
-    matLines.forEach((l, i) => {
-      const b = bullet(it.listStyle, i);
-      const ind = b ? 16 : 0;
+    // A group of lines kept together (one block, never split across pages): each line has its pieces of text at
+    // their x positions; the bullet, if any, goes on the first line.
+    const LINE = FS * 1.4;
+    const group = (b: string, rows: [string, number][][]) => out.push({ h: rows.length * LINE, draw: (d, x, y) => {
+      d.setFont('helvetica', 'normal'); d.setFontSize(FS); d.setTextColor(0);
+      if (b) d.text(b, x + 6, y + FS);
+      rows.forEach((pieces, k) => { for (const [t, px] of pieces) d.text(t, x + px, y + FS + k * LINE); });
+    } });
+    entries.forEach((e, i) => {
+      let b = bullet(it.listStyle, i); // drawn once, on the first line of the entry
+      const take = () => { const v = b; b = ''; return v; };
+      const tx = 6 + (b ? 16 : 0); // where the text starts (after the bullet)
       doc.setFont('helvetica', 'normal'); doc.setFontSize(FS);
-      lines(doc, l, DESC_W - ind - 6).forEach((ln, k) => out.push({ h: FS * 1.4, draw: (d, x, y) => { d.setFont('helvetica', 'normal'); d.setFontSize(FS); d.setTextColor(0); if (k === 0 && b) d.text(b, x + 6, y + FS); d.text(ln, x + 6 + ind, y + FS); } }));
+      for (const ln of lines(doc, e.text, DESC_W - tx)) group(take(), [[[ln, tx]]]);
+      if (!e.sizes.length) return;
+      // "Size:" and then the rows one under the other (a) 10X10 / b) 50x50 ...), each on its own line(s). The labels
+      // share one column and the texts start in the next; a long row wraps under its own text, clear of the label.
+      const head = 'Size:'; const headW = doc.getTextWidth(head + ' ');
+      const labW = Math.max(0, ...e.sizes.map((r) => (r.label ? doc.getTextWidth(r.label + ' ') : 0)));
+      e.sizes.forEach((r, ri) => {
+        const textX = tx + headW + labW;
+        // one size row = one block: its wrapped lines stay together on one page
+        group(take(), lines(doc, r.text, DESC_W - textX).map((ln, k) => {
+          const pieces: [string, number][] = [];
+          if (ri === 0 && k === 0) pieces.push([head, tx]);
+          if (k === 0 && r.label) pieces.push([r.label, tx + headW]);
+          pieces.push([ln, textX]);
+          return pieces;
+        }));
+      });
     });
   }
 
@@ -170,32 +207,42 @@ function render(q: Quotation, breaks: Set<number>): { doc: jsPDF; overflow: numb
   const tableStart = hy + 16;
 
   // ---------- table
-  const rowsBlocks = new Map<number, Block[]>();
+  // Each body row: the description blocks it draws and its top padding (where the first block starts).
+  const rowsBlocks = new Map<number, { blocks: Block[]; top: number }>();
   const body: any[] = [];
   const cellBase = { halign: 'center' as const, valign: 'top' as const, font: 'helvetica', fontStyle: 'bold' as const, fontSize: 9, textColor: 0, cellPadding: { top: PAD, bottom: PAD, left: 2, right: 2 } };
-  const maxRow = CONTENT_BOTTOM - BODY_TOP - 30;
+  const gstOn = Number(q.gstPercent || 0) > 0;
+  // The tallest row the table can place on a page without cutting it: autotable counts the page minus the margins, the
+  // head row and the foot rows (GRAND TOTAL, and SUBTOTAL + GST when GST is on). A few points are kept spare.
+  const maxRow = CONTENT_BOTTOM - BODY_TOP - HEAD_H - (gstOn ? 3 : 1) * FOOT_H - 4;
+  const height = (bl: Block[]) => bl.reduce((t, b) => t + b.h, 0);
   q.items.forEach((it, i) => {
     const blocks = describe(doc, it);
-    const chunks = pack(blocks, maxRow - 2 * PAD);
+    // An item that fits on a page is one row, moved whole to the next page when it does not fit (as always).
+    // A taller item (many size rows, long descriptions) is cut into short rows with no padding between them, so it
+    // looks the same and simply continues on the next page; the table never has to cut a row itself.
+    const chunks = height(blocks) + 2 * PAD <= maxRow ? [blocks] : pack(blocks, SPLIT_H);
+    const ls = isLumpSum(it.unit);
     chunks.forEach((chunk, k) => {
-      rowsBlocks.set(body.length, chunk);
-      const first = k === 0; const ls = isLumpSum(it.unit);
+      const first = k === 0, last = k === chunks.length - 1;
+      const pad = { top: first ? PAD : 0, bottom: last ? PAD : 0, left: 2, right: 2 };
+      const st = { ...cellBase, cellPadding: pad };
+      rowsBlocks.set(body.length, { blocks: chunk, top: pad.top });
       body.push([
-        { content: first ? `${i + 1}.` : '', styles: cellBase },
-        { content: '', styles: { ...cellBase, minCellHeight: chunk.reduce((t, b) => t + b.h, 0) + 2 * PAD } },
-        { content: first ? formatQty(it) : '', styles: cellBase },
-        { content: first && !ls ? it.rate : '', styles: cellBase },
-        { content: first ? it.amount : '', styles: cellBase },
+        { content: first ? `${i + 1}.` : '', styles: st },
+        { content: '', styles: { ...st, minCellHeight: height(chunk) + pad.top + pad.bottom } },
+        { content: first ? formatQty(it) : '', styles: st },
+        { content: first && !ls ? it.rate : '', styles: st },
+        { content: first ? it.amount : '', styles: st },
       ]);
     });
   });
   // filler so short quotations still look like the printed form
-  const usedH = [...rowsBlocks.values()].reduce((t, r) => t + r.reduce((s, b) => s + b.h, 0) + 2 * PAD, 0);
+  const usedH = q.items.length * 2 * PAD + [...rowsBlocks.values()].reduce((t, r) => t + height(r.blocks), 0);
   body.push([{ content: '', styles: { minCellHeight: Math.max(24, 330 - usedH) } }, '', '', '', '']);
 
-  const gstOn = Number(q.gstPercent || 0) > 0;
   const foot: any[] = [];
-  const totalStyle = { halign: 'center' as const, valign: 'middle' as const, fontStyle: 'bold' as const, font: 'helvetica', fontSize: 9.5, fillColor: false as const, textColor: 0, lineWidth: 0.7, lineColor: BLACK, minCellHeight: 22 };
+  const totalStyle = { halign: 'center' as const, valign: 'middle' as const, fontStyle: 'bold' as const, font: 'helvetica', fontSize: 9.5, fillColor: false as const, textColor: 0, lineWidth: 0.7, lineColor: BLACK, minCellHeight: FOOT_H - 1 };
   if (gstOn) {
     foot.push([{ content: 'SUBTOTAL', colSpan: 4, styles: totalStyle }, { content: inr(q.subtotal), styles: totalStyle }]);
     foot.push([{ content: `GST @ ${Number(q.gstPercent)}%`, colSpan: 4, styles: totalStyle }, { content: inr(q.gstAmount), styles: totalStyle }]);
@@ -209,14 +256,14 @@ function render(q: Quotation, breaks: Set<number>): { doc: jsPDF; overflow: numb
     body, foot, showHead: 'firstPage', showFoot: 'lastPage',
     theme: 'plain', rowPageBreak: 'avoid',
     styles: { font: 'helvetica', fontSize: 9, textColor: 0, lineColor: BLACK, lineWidth: 0, overflow: 'linebreak' },
-    headStyles: { fillColor: YELLOW, textColor: 0, fontStyle: 'bold', fontSize: 10, halign: 'center', valign: 'middle', lineWidth: 0.7, lineColor: BLACK, minCellHeight: 25 },
+    headStyles: { fillColor: YELLOW, textColor: 0, fontStyle: 'bold', fontSize: 10, halign: 'center', valign: 'middle', lineWidth: 0.7, lineColor: BLACK, minCellHeight: HEAD_H - 1 },
     columnStyles: { 0: { cellWidth: COLS[0] }, 1: { cellWidth: COLS[1] }, 2: { cellWidth: COLS[2] }, 3: { cellWidth: COLS[3] }, 4: { cellWidth: COLS[4] } },
     didParseCell: (d) => { if (d.section === 'body') d.cell.styles.lineWidth = { left: 0.7, right: 0.7, top: 0, bottom: 0 } as any; },
     didDrawCell: (d) => {
       if (d.section === 'body') { const pg = (doc as any).getCurrentPageInfo().pageNumber; bottoms.set(pg, Math.max(bottoms.get(pg) ?? 0, d.cell.y + d.cell.height)); }
       if (d.section !== 'body' || d.column.index !== 1) return;
-      const blocks = rowsBlocks.get(d.row.index); if (!blocks) return;
-      let yy = d.cell.y + PAD; for (const b of blocks) { b.draw(doc, d.cell.x + PAD, yy); yy += b.h; }
+      const r = rowsBlocks.get(d.row.index); if (!r) return;
+      let yy = d.cell.y + r.top; for (const b of r.blocks) { b.draw(doc, d.cell.x + PAD, yy); yy += b.h; }
     },
   });
 
@@ -291,7 +338,7 @@ function render(q: Quotation, breaks: Set<number>): { doc: jsPDF; overflow: numb
 
 /** Amounts and totals from the items (a typed amount is kept when the quantity is not a plain number); old items are normalised. */
 export const recompute = (q: Quotation): Quotation => {
-  const items = q.items.map((raw) => { const it = normalizeItem(raw); return { ...it, amount: itemAmount(it) }; });
+  const items = q.items.map((it) => ({ ...it, amount: itemAmount(it) })); // sizes stay as saved: an old single size prints as it is
   const t = totals(items.map((i) => i.amount), q.gstPercent || '0');
   return { ...q, items, subtotal: t.subtotal, gstAmount: t.gst, grandTotal: t.grand };
 };

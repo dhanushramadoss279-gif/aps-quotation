@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePopup } from '../lib/nav';
 import { Minus, Plus } from 'lucide-react';
 
 const norm = (s?: string) => (s ?? '').trim().toLowerCase();
@@ -12,6 +13,7 @@ export default function ListPicker<T extends ListEntry>({ label, value, items, p
   onType: (v: string) => void; onPick: (x: T) => void; onAdd: () => void; onRemove?: (x: T) => void;
 }) {
   const [open, setOpen] = useState(false); const box = useRef<HTMLDivElement>(null);
+  usePopup(open, () => setOpen(false)); // browser/phone Back closes the list first
   useEffect(() => {
     const h = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h);

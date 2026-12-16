@@ -47,7 +47,7 @@ export default function QuotationView() {
   const local = usePdfUrl(needLocal ? full : null);
   const pdf = needLocal ? { url: local.url, error: dataErr ? `The PDF cannot be shown: ${dataErr}` : local.error } : { url: drive.url, error: isUpload && drive.error ? `Could not open the PDF in Google Drive (${drive.error}).` : null };
 
-  const remove = async () => { setBusy(true); try { await api.remove(id!); toast.ok('Quotation deleted.'); nav('/'); } catch (e: any) { toast.err(e.message); setBusy(false); } };
+  const remove = async () => { setBusy(true); try { await api.remove(id!); toast.ok('Quotation deleted.'); nav('/quotations', { replace: true }); } catch (e: any) { toast.err(e.message); setBusy(false); } };
   const upload = async () => {
     if (!full) return; setUploading(true);
     try { await uploadPdfToDrive(id!, full); toast.ok('Saved to Drive.'); load(); } catch (e: any) { toast.err(e.message); } finally { setUploading(false); }
@@ -60,7 +60,7 @@ export default function QuotationView() {
   const getFile = async () => { if (!meta) return; setFetching(true); try { await downloadFile(meta); } catch (e: any) { toast.err(e.message); } finally { setFetching(false); } };
   const download = () => { if (!meta) return; if (!needLocal && drive.blob) saveBlob(drive.blob, office ? pdfFileName(meta).replace(/\.pdf$/, '-preview.pdf') : pdfFileName(meta)); else if (local.url) { const a = document.createElement('a'); a.href = local.url; a.download = pdfFileName(meta); a.click(); } };
 
-  if (err) return <div className="card p-4 border-red-200 bg-red-50 text-red-800 text-sm">{err} <Link className="underline" to="/">Back</Link></div>;
+  if (err) return <div className="card p-4 border-red-200 bg-red-50 text-red-800 text-sm">{err} <Link className="underline" to="/quotations">All Quotations</Link></div>;
   if (!meta) return <Loading />;
   return (<>
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">

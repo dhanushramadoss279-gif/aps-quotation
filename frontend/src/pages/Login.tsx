@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { Eye, EyeOff, Loader2, Lock } from 'lucide-react';
 import { api, Who } from '../api';
+import { Link } from 'react-router-dom';
 import { ThemeToggle } from '../lib/theme';
 
 /** Login page. Username and password are checked by the server only; nothing is stored here except the token and role it returns. */
@@ -32,7 +33,7 @@ export default function Login({ onLogin }: { onLogin: (who: Who) => void }) {
               {show ? <EyeOff size={17} /> : <Eye size={17} />}</button></span></label>
         {err && <p role="alert" className="text-sm text-red-700">{err}</p>}
         <button type="submit" className="btn btn-primary w-full justify-center" disabled={busy}>{busy && <Loader2 className="animate-spin" size={16} />}Log in</button>
-        <p className="text-center text-xs"><a href="/privacy" className="text-muted underline">Privacy policy</a></p>
+        <p className="text-center text-xs"><Link to="/privacy" className="text-muted underline">Privacy policy</Link></p>
       </form>
     </div>);
 }

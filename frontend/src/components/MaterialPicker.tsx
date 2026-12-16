@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePopup } from '../lib/nav';
 import { Minus, Plus } from 'lucide-react';
 import type { Material } from '../api';
 
@@ -11,6 +12,7 @@ export default function MaterialPicker({ value, grade, workTitle, materials, onT
   onType: (v: string) => void; onPick: (m: Material) => void; onAdd: () => void; onRemove?: (m: Material) => void;
 }) {
   const [open, setOpen] = useState(false); const box = useRef<HTMLDivElement>(null);
+  usePopup(open, () => setOpen(false)); // browser/phone Back closes the list first
   useEffect(() => {
     const h = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h);

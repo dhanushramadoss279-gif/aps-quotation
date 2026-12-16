@@ -1,5 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, X, XCircle } from 'lucide-react';
+import { usePopup } from './nav';
 
 type T = { id: number; kind: 'ok' | 'err'; text: string };
 const Ctx = createContext<(k: T['kind'], t: string) => void>(() => {});
@@ -14,8 +15,10 @@ export function Toasts({ children }: { children: ReactNode }) {
 }
 export const Spinner = () => <Loader2 className="animate-spin" size={16} />;
 export const Loading = () => <div className="flex justify-center items-center gap-2 py-16 text-muted text-sm"><Spinner />Loading...</div>;
+/** A dialog. Escape, the X, a click outside and the browser/phone Back button all call onClose (Back never leaves the page). */
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
-  useEffect(() => { const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); document.addEventListener('keydown', h); document.body.style.overflow = 'hidden'; return () => { document.removeEventListener('keydown', h); document.body.style.overflow = ''; }; }, [onClose]);
+  const isTop = usePopup(true, onClose);
+  useEffect(() => { const h = (e: KeyboardEvent) => e.key === 'Escape' && isTop() && onClose(); document.addEventListener('keydown', h); document.body.style.overflow = 'hidden'; return () => { document.removeEventListener('keydown', h); document.body.style.overflow = ''; }; }, [onClose, isTop]);
   return (<div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-brand/50 dark:bg-black/70 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
     <div role="dialog" aria-modal="true" className={`bg-panel w-full rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[94vh] flex flex-col ${wide ? 'sm:max-w-5xl' : 'sm:max-w-md'}`}>
       <div className="flex items-center justify-between px-5 py-3 border-b border-line"><h2 className="font-semibold text-primary">{title}</h2><button onClick={onClose} aria-label="Close" className="p-1 rounded hover:bg-surface"><X size={18} /></button></div>

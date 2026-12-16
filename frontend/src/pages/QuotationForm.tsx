@@ -10,6 +10,8 @@ import { pdfBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
 import { blankItem, filledSizes, Item, MAX_SIZES, normalizeItem, Quotation, SIZE_MAX_LENGTH, sizeLabel, UNITS } from '../lib/types';
 import { backspaceRow, enterRow, removeRow, type RowChange } from '../lib/sizeRows';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
+import { useUnsavedChanges } from '../lib/nav';
+import { changedSince } from '../lib/navLogic';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // Sheets are measured in sq mt or sq ft (1 sq mt = 10.7639 sq ft). Returns the same area in the other unit, or null.
@@ -114,6 +116,10 @@ export default function QuotationForm() {
   const [settings, setSettings] = useState<Settings | null>(null); const [materials, setMaterials] = useState<Material[]>([]); const [finishes, setFinishes] = useState<Finish[]>([]);
   const [f, setF] = useState<Form | null>(null); const [busy, setBusy] = useState(false); const [preview, setPreview] = useState(false); const [err, setErr] = useState('');
   const [rev, setRev] = useState<{ source: string; baseNo: string; next: string } | null>(null); const [pending, setPending] = useState<Pending | null>(null);
+  // Unsaved changes: the form as loaded (JSON) is compared with the current one only when someone tries to leave.
+  const initial = useRef<string | null>(null); const current = useRef<Form | null>(null); current.current = f;
+  const { markSaved } = useUnsavedChanges(() => changedSince(initial.current, current.current));
+  const start = (form: Form) => { initial.current = JSON.stringify(form); setF(form); };
 
   useEffect(() => {
     (async () => {
@@ -123,9 +129,9 @@ export default function QuotationForm() {
           // Data from the quotation's JSON copy in Google Drive, pictures through the image endpoint. Saving makes a new revision; this one stays as it is.
           const [{ company, subtotal, gstAmount, grandTotal, _id, createdAt, updatedAt, pdfStatus, pdfMessage, revisionOf, baseNo, ...rest }, next] = await Promise.all([api.load(id), api.nextRevision(id)]);
           setRev({ source: rest.refNumber, baseNo: next.baseNo, next: next.refNumber });
-          setF({ refNumber: rest.refNumber, date: rest.date, subject: rest.subject, customer: rest.customer, projectName: rest.projectName, projectAddress: rest.projectAddress, gstPercent: rest.gstPercent, notes: rest.notes, items: rest.items.map((i) => normalizeItem(i)) }); // an old single size becomes row a)
+          start({ refNumber: rest.refNumber, date: rest.date, subject: rest.subject, customer: rest.customer, projectName: rest.projectName, projectAddress: rest.projectAddress, gstPercent: rest.gstPercent, notes: rest.notes, items: rest.items.map((i) => normalizeItem(i)) }); // an old single size becomes row a)
         }
-        else setF({ refNumber: '', date: today(), subject: 'QUOTATION FOR FABRICATION WORK', customer: { name: '', address: '', mobile: '' }, projectName: '', projectAddress: '', items: [blankItem()], gstPercent: s.defaults.gstPercent, notes: s.defaults.notes });
+        else start({ refNumber: '', date: today(), subject: 'QUOTATION FOR FABRICATION WORK', customer: { name: '', address: '', mobile: '' }, projectName: '', projectAddress: '', items: [blankItem()], gstPercent: s.defaults.gstPercent, notes: s.defaults.notes });
       } catch (e: any) { setErr(e.message); }
     })();
   }, [id]);
@@ -158,7 +164,7 @@ export default function QuotationForm() {
   };
   /** Uploads the PDF; on success opens the saved quotation, otherwise keeps it as pending with a Retry button. */
   const upload = async (p: Omit<Pending, 'message'>) => {
-    try { await uploadPdfToDrive(p.id, p.q, p.blob); setPending(null); toast.ok(`Quotation ${p.refNumber}: Saved to Drive.`); nav(`/q/${p.id}`); }
+    try { await uploadPdfToDrive(p.id, p.q, p.blob); setPending(null); toast.ok(`Quotation ${p.refNumber}: Saved to Drive.`); nav(`/q/${p.id}`, { replace: true }); }
     catch (e: any) { setPending({ ...p, message: e.message }); }
   };
   const save = async () => {
@@ -170,10 +176,11 @@ export default function QuotationForm() {
     const body = { ...f, items: f.items.map((i) => ({ ...i, sizes: filledSizes(i), amount: itemAmount(i) })) }; // empty size rows are dropped
     try { saved = id ? await api.saveRevision(id, body) : await api.create(body); }
     catch (e: any) { toast.err(e.message); setBusy(false); return; }
+    markSaved(); // saved: leaving no longer asks (also while the PDF upload is pending)
     // The PDF is built from what the server saved (its number, e.g. 400_1, and amounts) with the pictures from this form.
     const q: Quotation = { ...saved, items: saved.items.map((it, i) => ({ ...it, images: body.items[i]?.images ?? [] })) };
     let blob: Blob;
-    try { blob = pdfBlob(q); } catch (e: any) { setPending(null); toast.err(`Quotation ${saved.refNumber} saved, but the PDF could not be built: ${e.message}`); nav(`/q/${saved._id}`); return; }
+    try { blob = pdfBlob(q); } catch (e: any) { setPending(null); toast.err(`Quotation ${saved.refNumber} saved, but the PDF could not be built: ${e.message}`); nav(`/q/${saved._id}`, { replace: true }); return; }
     await upload({ id: saved._id, refNumber: saved.refNumber, blob, q });
     setBusy(false);
   };

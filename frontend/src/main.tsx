@@ -1,6 +1,6 @@
 import React, { ReactNode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { createBrowserRouter, Outlet, Route, RouterProvider, Routes } from 'react-router-dom';
 import './index.css';
 import Layout from './components/Layout';
 import { Toasts } from './lib/ui';
@@ -13,6 +13,7 @@ import Login from './pages/Login';
 import Privacy from './pages/Privacy';
 import { api, AUTH_EVENT, session, Who } from './api';
 import { AuthContext } from './lib/auth';
+import { NavGuard } from './lib/nav';
 
 /** Shows the login page until there is a token; any 401 from the API (or Logout) comes back here. */
 function AuthGate({ children }: { children: ReactNode }) {
@@ -23,12 +24,19 @@ function AuthGate({ children }: { children: ReactNode }) {
   return who ? <AuthContext.Provider value={who}>{children}</AuthContext.Provider> : <Login onLogin={setWho} />;
 }
 
-// /privacy is public: it sits outside the login gate and outside Layout (which calls the API).
+// Every page has its own URL, so browser Back/Forward and reload work everywhere. The data router is used for its
+// navigation blocker (NavGuard: Back closes an open dialog first; unsaved changes ask before leaving).
+// /privacy is public: it sits outside the login gate and outside Layout (which calls the API). The login page has no
+// URL of its own (it is shown in place), so Back can never lead into it while logged in.
+const router = createBrowserRouter([{
+  element: <><NavGuard /><Outlet /></>,
+  children: [
+    { path: 'privacy', element: <Privacy /> },
+    { path: '*', element: <AuthGate><AppRoutes /></AuthGate> },
+  ],
+}]);
 createRoot(document.getElementById('root')!).render(
-  <React.StrictMode><Toasts><BrowserRouter><Routes>
-    <Route path="privacy" element={<Privacy />} />
-    <Route path="*" element={<AuthGate><AppRoutes /></AuthGate>} />
-  </Routes></BrowserRouter></Toasts></React.StrictMode>,
+  <React.StrictMode><Toasts><RouterProvider router={router} /></Toasts></React.StrictMode>,
 );
 
 function AppRoutes() {

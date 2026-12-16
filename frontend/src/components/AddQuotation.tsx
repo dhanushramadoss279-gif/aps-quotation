@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { FileText, Info, Upload } from 'lucide-react';
 import { api, type UploadFields } from '../api';
 import { Modal, Spinner, useToast } from '../lib/ui';
+import { LeavePrompt, useUnsavedChanges } from '../lib/nav';
 
 const MAX = 10 * 1024 * 1024;
 const LIMITS: Record<keyof UploadFields, number> = { refNumber: 40, companyName: 200, projectName: 200 };
@@ -26,6 +27,12 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
   const [note, setNote] = useState<{ kind: 'info' | 'error'; text: string } | null>(null); const [reading, setReading] = useState(false); const [busy, setBusy] = useState(false);
   const typed = useRef<Partial<Record<keyof UploadFields, boolean>>>({}); // fields the user typed in: never auto-filled again
   const readId = useRef(0); // only the newest chosen file may fill the fields
+  // Unsaved: a file chosen or something typed. Cancel, X, Escape, a click outside and browser/phone Back then ask first.
+  const latest = useRef({ file, f }); latest.current = { file, f };
+  const isDirty = () => !!latest.current.file || Object.values(latest.current.f).some((v) => v.trim() !== '');
+  const { markSaved } = useUnsavedChanges(isDirty);
+  const [asking, setAsking] = useState(false);
+  const close = () => { if (busy) return; if (isDirty()) setAsking(true); else onClose(); };
 
   const choose = async (picked: File | undefined) => {
     const id = ++readId.current; setNote(null);
@@ -61,13 +68,13 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
       const saved = await api.addUploaded(file, { refNumber: f.refNumber.trim(), companyName: f.companyName.trim(), projectName: f.projectName.trim() });
       if (saved.preview === 'missing') toast.err(`Quotation ${saved.refNumber} added and saved to Drive. ${saved.previewMessage || 'Preview not available, download the original.'}`);
       else toast.ok(`Quotation ${saved.refNumber} added and saved to Drive.`);
-      onSaved(saved.refNumber);
+      markSaved(); onSaved(saved.refNumber);
     } catch (e: any) { setNote({ kind: 'error', text: e.message }); setBusy(false); }
   };
 
   return (
-    <Modal title="Add quotation" onClose={() => !busy && onClose()} footer={<>
-      <button className="btn btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
+    <Modal title="Add quotation" onClose={close} footer={<>
+      <button className="btn btn-ghost" disabled={busy} onClick={close}>Cancel</button>
       <button className="btn btn-primary" disabled={!ready || busy} onClick={save}>{busy ? <Spinner /> : <Upload size={16} />}Save</button></>}>
       <div className="space-y-3 text-sm">
         <p className="text-muted">Add an existing quotation from this computer: a PDF, Word, PowerPoint or Excel file. It is stored in Google Drive and listed with the other quotations.</p>
@@ -83,5 +90,6 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
         {note && <p className={`flex items-start gap-1.5 rounded-lg border px-3 py-2 ${note.kind === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-line bg-surface text-muted'}`}>
           <Info size={15} className="shrink-0 mt-0.5" />{note.text}</p>}
       </div>
+      {asking && <LeavePrompt onStay={() => setAsking(false)} onLeave={() => { markSaved(); setAsking(false); onClose(); }} />}
     </Modal>);
 }

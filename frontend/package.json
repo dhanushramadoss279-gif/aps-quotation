@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --test test/pdfFields.test.mjs test/items.test.mjs test/officeText.test.mjs"
+    "test": "node --test test/pdfFields.test.mjs test/items.test.mjs test/officeText.test.mjs test/nav.test.mjs"
   },
   "keywords": [],
   "author": "",

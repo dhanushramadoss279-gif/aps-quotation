@@ -1,12 +1,14 @@
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { FilePlus2, LayoutDashboard, List, LogOut, Settings, UserRound } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, session } from '../api';
 import { useAuth } from '../lib/auth';
 import { ThemeToggle } from '../lib/theme';
+import { BackButton } from '../lib/nav';
+import { hasBackButton } from '../lib/navLogic';
 
 export default function Layout() {
-  const [logo, setLogo] = useState(''); const me = useAuth();
+  const [logo, setLogo] = useState(''); const me = useAuth(); const { pathname } = useLocation();
   useEffect(() => { api.settings().then((s) => setLogo(s.company.logo)).catch(() => {}); }, []);
   const link = ({ isActive }: { isActive: boolean }) => `flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap ${isActive ? 'bg-white/15 text-white' : 'text-white/75 hover:bg-white/10'}`;
   return (
@@ -26,7 +28,7 @@ export default function Layout() {
           </nav>
         </div>
       </header>
-      <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-6"><Outlet /></main>
+      <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-6">{hasBackButton(pathname) && <div className="mb-3"><BackButton /></div>}<Outlet /></main>
     </div>
   );
 }

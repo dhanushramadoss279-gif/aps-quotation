@@ -1,8 +1,8 @@
 import { Link } from 'react-router-dom';
-import { Cloud, CloudOff, Download, FileText, FileUp, Pencil, Trash2 } from 'lucide-react';
+import { Cloud, CloudOff, FileText, FileUp, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { api, FileType, PdfStatus, Row } from '../api';
-import { isDownloadOnly, isOfficeFile, openPdf } from '../lib/pdfView';
+import { isOfficeFile, viewerPath } from '../lib/pdfView';
 import { inr } from '../lib/money';
 import { Modal, Spinner, useToast } from '../lib/ui';
 import { useAuth } from '../lib/auth';
@@ -27,8 +27,7 @@ export function UploadedBadge({ fileType = 'pdf' }: { fileType?: FileType }) {
 }
 
 export default function QuotationTable({ rows, onChanged }: { rows: Row[]; onChanged: () => void }) {
-  const toast = useToast(); const { isAdmin } = useAuth(); const [del, setDel] = useState<Row | null>(null); const [busy, setBusy] = useState(false); const [opening, setOpening] = useState('');
-  const open = async (r: Row) => { setOpening(r._id); try { const note = await openPdf(r); if (note) toast.err(note); } catch (e: any) { toast.err(e.message); } finally { setOpening(''); } };
+  const toast = useToast(); const { isAdmin } = useAuth(); const [del, setDel] = useState<Row | null>(null); const [busy, setBusy] = useState(false);
   const remove = async () => { if (!del) return; setBusy(true); try { await api.remove(del._id); toast.ok(`Quotation ${del.refNumber} deleted.`); setDel(null); onChanged(); } catch (e: any) { toast.err(e.message); } finally { setBusy(false); } };
   if (!rows.length) return <p className="p-8 text-center text-sm text-muted">No quotations found.</p>;
   return (<>
@@ -39,9 +38,7 @@ export default function QuotationTable({ rows, onChanged }: { rows: Row[]; onCha
           {r.revisionOf && <span className="text-[11px] text-muted">revision of {r.baseNo}</span>}</div>
           <div className="text-sm truncate">{r.customer?.name}{r.projectName ? ` - ${r.projectName}` : ''}</div></div>
         <div className="font-semibold tabular-nums sm:w-36 sm:text-right">{r.source === 'upload' || r.grandTotal === undefined ? '' : `₹ ${inr(r.grandTotal)}`}</div>
-        <div className="flex gap-1.5">{isDownloadOnly(r)
-            ? <button className="btn btn-ghost btn-sm" disabled={opening === r._id} title={DOWNLOAD_NOTE} onClick={() => open(r)}>{opening === r._id ? <Spinner /> : <Download size={13} />}Download {FILE_LABEL[r.fileType!]}</button>
-            : <button className="btn btn-ghost btn-sm" disabled={opening === r._id} onClick={() => open(r)}>{opening === r._id ? <Spinner /> : <FileText size={13} />}Open PDF</button>}
+        <div className="flex gap-1.5"><Link to={viewerPath(r._id)} className="btn btn-ghost btn-sm" aria-label={`Open ${r.refNumber}`} title={r.source === 'upload' && r.fileType && r.fileType !== 'pdf' ? `Show the ${FILE_LABEL[r.fileType]} file in the app (as a PDF preview)` : 'Show the PDF in the app'}><FileText size={13} />Open</Link>
           {r.source === 'upload'
             ? <span title={UPLOAD_NO_EDIT}><button className="btn btn-ghost btn-sm" disabled aria-label={`Edit ${r.refNumber}: ${UPLOAD_NO_EDIT}`}><Pencil size={13} />Edit</button></span>
             : <Link to={`/edit/${r._id}`} className="btn btn-ghost btn-sm"><Pencil size={13} />Edit</Link>}

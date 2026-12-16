@@ -10,6 +10,7 @@ import { pdfBlob, uploadPdfToDrive, usePdfUrl } from '../lib/pdfView';
 import { blankItem, filledSizes, Item, MAX_SIZES, normalizeItem, Quotation, SIZE_MAX_LENGTH, sizeLabel, UNITS } from '../lib/types';
 import { backspaceRow, enterRow, removeRow, type RowChange } from '../lib/sizeRows';
 import { Field, fileToDataUrl, Loading, Modal, NumInput, Spinner, useToast } from '../lib/ui';
+import PdfViewer from '../lib/PdfViewer';
 import { useUnsavedChanges } from '../lib/nav';
 import { changedSince } from '../lib/navLogic';
 
@@ -221,6 +222,6 @@ export default function QuotationForm() {
         <button className="btn btn-accent" disabled={busy} onClick={save}>{busy ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}{rev ? `Save as new revision (${rev.next})` : 'Save'}</button></>)}</div></div>
     {pending && <div className="fixed bottom-16 inset-x-0 z-30 px-3"><div className="max-w-6xl mx-auto card p-3 border-amber-300 bg-amber-50 text-amber-900 text-sm">The quotation is saved (with its data and pictures in Google Drive). {pending.message}</div></div>}
     {preview && <Modal wide title="PDF preview (unsaved)" onClose={() => setPreview(false)} footer={<button className="btn btn-ghost" onClick={() => setPreview(false)}>Close</button>}>
-      {pdf.error ? <p className="text-red-700 text-sm">{pdf.error}</p> : !pdf.url ? <div className="py-10 text-center"><Spinner /></div> : (<><iframe title="Preview" src={pdf.url} className="hidden md:block w-full h-[72vh] rounded border border-line bg-white" /><a className="md:hidden btn btn-primary" href={pdf.url} target="_blank" rel="noreferrer">Open PDF preview</a></>)}</Modal>}
+      <PdfViewer data={pdf.blob} error={pdf.error} className="h-[68vh]" /></Modal>}
   </>);
 }

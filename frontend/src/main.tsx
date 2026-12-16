@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 import QuotationList from './pages/QuotationList';
 import QuotationForm from './pages/QuotationForm';
 import QuotationView from './pages/QuotationView';
+import DocumentViewer from './pages/DocumentViewer';
 import SettingsPage from './pages/Settings';
 import Login from './pages/Login';
 import Privacy from './pages/Privacy';
@@ -47,6 +48,7 @@ function AppRoutes() {
       <Route path="new" element={<QuotationForm />} />
       <Route path="edit/:id" element={<QuotationForm />} />
       <Route path="q/:id" element={<QuotationView />} />
+      <Route path="quotations/:id/view" element={<DocumentViewer />} />
       <Route path="settings" element={<SettingsPage />} />
       <Route path="*" element={<div className="card p-10 text-center">Page not found.</div>} />
     </Route>

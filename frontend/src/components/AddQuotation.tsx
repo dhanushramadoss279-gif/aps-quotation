@@ -59,7 +59,9 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
     setBusy(true); setNote(null);
     try {
       const saved = await api.addUploaded(file, { refNumber: f.refNumber.trim(), companyName: f.companyName.trim(), projectName: f.projectName.trim() });
-      toast.ok(`Quotation ${saved.refNumber} added and saved to Drive.`); onSaved(saved.refNumber);
+      if (saved.preview === 'missing') toast.err(`Quotation ${saved.refNumber} added and saved to Drive. ${saved.previewMessage || 'Preview not available, download the original.'}`);
+      else toast.ok(`Quotation ${saved.refNumber} added and saved to Drive.`);
+      onSaved(saved.refNumber);
     } catch (e: any) { setNote({ kind: 'error', text: e.message }); setBusy(false); }
   };
 
@@ -77,6 +79,7 @@ export default function AddQuotation({ onClose, onSaved }: { onClose: () => void
         {(Object.keys(EMPTY) as (keyof UploadFields)[]).map((k) => (
           <label key={k} className="block"><span className="label">{LABELS[k]} *</span>
             <input className="input" value={f[k]} maxLength={LIMITS[k]} disabled={busy} onChange={(e) => edit(k, e.target.value)} placeholder={k === 'refNumber' ? 'e.g. AR101' : ''} /></label>))}
+        {busy && file && extOf(file.name) !== 'pdf' && <p className="flex items-center gap-1.5 text-muted"><Spinner />Saving, and making a PDF preview with Google Drive. This can take up to a minute.</p>}
         {note && <p className={`flex items-start gap-1.5 rounded-lg border px-3 py-2 ${note.kind === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-line bg-surface text-muted'}`}>
           <Info size={15} className="shrink-0 mt-0.5" />{note.text}</p>}
       </div>

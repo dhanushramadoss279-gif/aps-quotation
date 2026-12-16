@@ -28,7 +28,8 @@ const Setting = mongoose.model('Setting', new Schema({ _id: String, company: Obj
 //   refNumber, customer.name (the company), projectName, date, createdAt, updatedAt, grandTotal (app quotations),
 //   source ("app" | "upload"), revisionOf + baseNo (revisions), pdfStatus ("ok" | "pending"), pdfMessage,
 //   pdfFileId, jsonFileId, pictures [{ id, mime, fileId }], pdfSize (uploaded files), fileType + fileExt (uploaded files:
-//   pdf | word | ppt | excel and the extension; none = an uploaded PDF),
+//   pdf | word | ppt | excel and the extension; none = an uploaded PDF), previewFileId + previewMessage (the PDF
+//   preview of an added Word/PowerPoint/Excel file, or why it is missing),
 //   seq (creation order, tie-break), sortKey (natural number order), refKey (lower-case number, for prefix search).
 // Quotations saved before this design may still hold their full data (items, notes, ...); they are read as they are.
 // The unique index on refNumber (the quotation number) is managed in ensureRefIndex(), not here.
@@ -146,7 +147,7 @@ async function insert(data) {
 }
 
 // ---------- list: newest first, or (with a search term) natural number order; paged with a cursor
-const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, fileType: 1, fileExt: 1, seq: 1, sortKey: 1 };
+const LIST_FIELDS = { refNumber: 1, date: 1, 'customer.name': 1, projectName: 1, grandTotal: 1, createdAt: 1, pdfStatus: 1, revisionOf: 1, baseNo: 1, source: 1, fileType: 1, fileExt: 1, previewFileId: 1, seq: 1, sortKey: 1 };
 const ORDER = {
   newest: [['createdAt', -1], ['seq', -1]],
   number: [['sortKey', 1], ['createdAt', 1], ['seq', 1]],

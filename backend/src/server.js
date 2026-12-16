@@ -185,9 +185,21 @@ function createApp() {
     const doc = await store.get(idParam(req));
     if (!doc) throw notFound();
     if (!doc.pdfFileId || doc.pdfStatus !== 'ok') throw err(404, 'The PDF of this quotation is not in Google Drive yet.');
-    if (doc.source === 'upload' && Q.fileKind(doc).fileExt !== 'pdf') throw err(400, 'This quotation is not a PDF; download the file instead.');
+    // An added Word / PowerPoint / Excel file is shown through its PDF preview (made by Google Drive), never itself.
+    if (Q.isOffice(doc)) {
+      if (!doc.previewFileId) throw err(404, Q.PREVIEW_MISSING);
+      try {
+        return await sendDriveFile(res, doc.previewFileId, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${Q.previewName(doc.refNumber)}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' });
+      } catch (e) {
+        if (storage.isNotFound(e)) { // removed by hand in Drive: offer "Create preview" again
+          await store.patch(doc._id, { $unset: { previewFileId: 1 }, $set: { previewMessage: `${Q.PREVIEW_MISSING} (The preview was missing in Google Drive.)` } }, { previewFileId: doc.previewFileId });
+          throw err(404, Q.PREVIEW_MISSING);
+        }
+        throw e;
+      }
+    }
     try {
-      await sendDriveFile(res, doc.pdfFileId, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${Q.pdfName(doc.refNumber)}"`, 'Cache-Control': 'private, no-store' });
+      await sendDriveFile(res, doc.pdfFileId, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${Q.pdfName(doc.refNumber)}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' });
     } catch (e) {
       if (storage.isNotFound(e)) { // removed by hand in Drive: let the app upload it again
         await store.patch(doc._id, { $set: { pdfStatus: 'pending', pdfMessage: 'The PDF was missing in Google Drive. Upload it again.' } });
@@ -208,6 +220,13 @@ function createApp() {
       if (storage.isNotFound(e)) throw err(404, 'The file is missing in Google Drive.');
       throw e;
     }
+  }));
+  // "Create preview" (admin): makes the PDF preview of an added Word/PowerPoint/Excel file that has none.
+  // 200 with preview "ok", or 502 with the reason (the original stays as it is).
+  app.post('/api/quotations/:id/preview', adminOnly, writeLimit, wrap(async (req, res) => {
+    const r = await Q.createPreview(idParam(req));
+    if (!r.ok) return res.status(502).json({ message: r.message || Q.PREVIEW_MISSING, ...Q.meta(r.doc) });
+    res.json(Q.meta(r.doc));
   }));
   app.get('/api/quotations/:id/images/:imageId', wrap(async (req, res) => {
     const doc = await store.get(idParam(req));

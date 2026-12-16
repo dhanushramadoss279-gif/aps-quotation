@@ -17,7 +17,7 @@ const skip = TEST_URI ? '' : 'TEST_MONGODB_URI is not set';
 
 // In-memory stand-in for Google Drive (same functions as src/storage.js). drive.fail = true simulates an outage.
 const { Readable } = require('stream');
-const drive = { files: new Map(), fail: false, failFromPut: 0, puts: 0, n: 0 };
+const drive = { files: new Map(), fail: false, failFromPut: 0, puts: 0, n: 0, convertFails: false, convertTimesOut: false, leaveTemp: false, converts: [] };
 const outage = () => Object.assign(new Error('Google Drive error (500): simulated outage'), { status: 502, expose: true, drive: true, driveStatus: 500 });
 const gone = () => Object.assign(new Error('Google Drive error (404): File not found'), { status: 502, expose: true, drive: true, driveStatus: 404 });
 const live = (id) => { if (drive.fail) throw outage(); const f = drive.files.get(id); if (!f || f.trashed) throw gone(); return f; };
@@ -33,9 +33,24 @@ Object.assign(storage, {
   getBuffer: async (id) => live(id).data,
   remove: async (id, { permanent = false } = {}) => { if (drive.fail) throw outage(); if (permanent) drive.files.delete(id); else { const f = drive.files.get(id); if (f) f.trashed = true; } },
   exists: async (id) => { if (drive.fail) throw outage(); const f = drive.files.get(id); return !!f && !f.trashed; },
+  // Same contract as storage.convertToPdf: a temporary Google copy is made, exported and always deleted again
+  // (leaveTemp simulates a copy left behind by a crash, which delete must still find by its name).
+  convertToPdf: async (tempName, data, mimeType, kind) => {
+    if (drive.fail) throw outage();
+    const tempId = 'fake-temp-' + String(++drive.n).padStart(6, '0');
+    drive.files.set(tempId, { name: tempName, data: Buffer.from(data), mimeType: 'application/vnd.google-apps.' + kind, trashed: false });
+    drive.converts.push({ tempName, mimeType, kind, bytes: Buffer.from(data) });
+    try {
+      if (drive.convertTimesOut) throw Object.assign(new Error('Google Drive took too long to convert the file.'), { status: 504, expose: true, drive: true, timedOut: true });
+      if (drive.convertFails) throw Object.assign(new Error('Google Drive error (500): Export failed'), { status: 502, expose: true, drive: true, driveStatus: 500 });
+      return Buffer.from('%PDF-1.7 preview of ' + tempName);
+    } finally { if (!drive.leaveTemp) drive.files.delete(tempId); }
+  },
   list: async (prefix) => { if (drive.fail) throw outage(); return [...drive.files].filter(([, f]) => !f.trashed && f.name.startsWith(prefix)).map(([id, f]) => ({ id, name: f.name, mimeType: f.mimeType })); },
 });
-const resetDrive = () => Object.assign(drive, { fail: false, failFromPut: 0, puts: 0 });
+const resetDrive = () => Object.assign(drive, { fail: false, failFromPut: 0, puts: 0, convertFails: false, convertTimesOut: false, leaveTemp: false, converts: [] });
+/** Temporary converted copies still in Drive (there must never be one after a conversion). */
+const tempsLeft = () => [...drive.files.values()].filter((f) => !f.trashed && f.name.endsWith('-preview-temp'));
 /** Live (not trashed) Drive files whose name starts with Q-<no>. or Q-<no>- (the quotation's PDF, JSON and pictures). */
 const liveFilesOf = (no) => [...drive.files.values()].filter((f) => !f.trashed && (f.name.startsWith(`Q-${no}.`) || f.name.startsWith(`Q-${no}-`)));
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -71,7 +86,7 @@ const ZIP_DOC = (part, t = '') => Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 
 const OLE_DOC = (t = '') => Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('....' + t)]);
 const data = async (id) => (await j('GET', `/quotations/${id}/data`)).json();
 // What a MongoDB record of a quotation may contain: only searchable data, state and Drive file IDs.
-const RECORD_FIELDS = new Set(['_id', 'refNumber', 'date', 'customer', 'projectName', 'grandTotal', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfStatus', 'pdfMessage', 'pdfSavedAt', 'pdfFileId', 'jsonFileId', 'pictures', 'pdfSize', 'fileType', 'fileExt', 'seq', 'sortKey', 'refKey', '__v']);
+const RECORD_FIELDS = new Set(['_id', 'refNumber', 'date', 'customer', 'projectName', 'grandTotal', 'createdAt', 'updatedAt', 'source', 'revisionOf', 'baseNo', 'pdfStatus', 'pdfMessage', 'pdfSavedAt', 'pdfFileId', 'jsonFileId', 'pictures', 'pdfSize', 'fileType', 'fileExt', 'previewFileId', 'previewMessage', 'seq', 'sortKey', 'refKey', '__v']);
 const assertSlim = (rec) => { for (const k of Object.keys(rec)) assert.ok(RECORD_FIELDS.has(k), 'unexpected field in MongoDB: ' + k); assert.deepEqual(Object.keys(rec.customer), ['name']); };
 const az = (names) => [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 
@@ -483,7 +498,7 @@ test('size rows and text quantity: saved trimmed without empty rows; a typed amo
   }
 });
 
-test('Add quotation with Word, PowerPoint and Excel files: right name and content type in Drive, file type in the record, download only, delete and restore', async (t) => {
+test('Add quotation with Word, PowerPoint and Excel files: right name and content type in Drive, file type in the record, PDF preview, download, delete and restore', async (t) => {
   if (skip) return t.skip(skip);
   resetDrive();
   const f = (no) => ({ refNumber: no, companyName: 'Office Co', projectName: 'Office project' });
@@ -508,7 +523,13 @@ test('Add quotation with Word, PowerPoint and Excel files: right name and conten
     assert.equal(dl.status, 200); assert.equal(dl.headers.get('content-type'), mime);
     assert.equal(dl.headers.get('content-disposition'), `attachment; filename="Q-${no}.${ext}"`); assert.equal(dl.headers.get('x-content-type-options'), 'nosniff');
     assert.ok((await bytes(dl)).equals(buf));
-    assert.equal((await raw('GET', `/quotations/${up._id}/pdf`)).status, 400);
+    // open: the preview made from this very file, inline, never sniffed
+    assert.equal(up.preview, 'ok'); assert.equal(drive.converts.at(-1).kind, type); assert.ok(drive.converts.at(-1).bytes.equals(buf));
+    assert.equal(drive.files.get(rec.previewFileId).name, `Q-${no}-preview.pdf`);
+    const open = await raw('GET', `/quotations/${up._id}/pdf`);
+    assert.equal(open.status, 200); assert.equal(open.headers.get('content-type'), 'application/pdf'); assert.equal(open.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(open.headers.get('content-disposition'), `inline; filename="Q-${no}-preview.pdf"`);
+    assert.equal((await bytes(open)).toString(), `%PDF-1.7 preview of Q-${no}-preview-temp`);
     assert.equal((await j('GET', `/quotations/${up._id}/data`)).status, 400);
     assert.equal((await j('PUT', `/quotations/${up._id}`, body())).status, 400);
   }
@@ -527,8 +548,68 @@ test('Add quotation with Word, PowerPoint and Excel files: right name and conten
   await store.models.Quotation.deleteMany({ _id: ids.W1 });
   const rs = await (await j('POST', '/quotations/restore-from-drive')).json();
   assert.ok(rs.restored.includes('W1')); const back = await store.get(ids.W1); assert.equal(back.fileType, 'word'); assert.equal(back.fileExt, 'docx');
+  assert.equal(drive.files.get(back.previewFileId).name, 'Q-W1-preview.pdf'); assert.equal((await raw('GET', `/quotations/${ids.W1}/pdf`)).status, 200);
   assert.equal((await raw('GET', `/quotations/${ids.W1}/file`)).status, 200);
   // the normal user cannot delete; the admin deletes the file and the record
   assert.equal((await fetch(base + '/quotations/' + ids.X1, { method: 'DELETE', headers: { authorization: 'Bearer ' + userToken } })).status, 403);
   for (const no of Object.keys(ids)) { assert.equal((await j('DELETE', '/quotations/' + ids[no])).status, 200, no); assert.equal(await store.get(ids[no]), null); assert.deepEqual(liveFilesOf(no), [], no); }
+  assert.deepEqual(tempsLeft(), []);
+});
+
+test('Office preview: a failed or timed-out conversion keeps the original; Create preview (admin) retries; delete removes original, preview, JSON and a left-over temp copy', async (t) => {
+  if (skip) return t.skip(skip);
+  resetDrive();
+  const f = (no) => ({ refNumber: no, companyName: 'Prev Co', projectName: 'Preview project' });
+  const DOCX = ZIP_DOC('word/document.xml', 'PV1');
+  // conversion fails: the upload is still saved, the original is downloadable, no temp copy, preview "missing"
+  drive.convertFails = true;
+  let r = await addFile(DOCX, 'q.docx', f('PV1'), userToken); assert.equal(r.status, 201);
+  const up = await r.json();
+  assert.equal(up.preview, 'missing'); assert.equal(up.previewMessage, 'Preview not available, download the original.');
+  let rec = await store.get(up._id); assertSlim(rec); assert.equal(rec.previewFileId, undefined); assert.ok(drive.files.get(rec.pdfFileId).data.equals(DOCX));
+  assert.deepEqual(tempsLeft(), []); assert.deepEqual(liveFilesOf('PV1').map((x) => x.name).sort(), ['Q-PV1.docx', 'Q-PV1.json']);
+  const open = await raw('GET', `/quotations/${up._id}/pdf`); assert.equal(open.status, 404); assert.match((await open.json()).message, /Preview not available, download the original/);
+  const dl = await raw('GET', `/quotations/${up._id}/file`); assert.equal(dl.status, 200); assert.match(dl.headers.get('content-disposition'), /^attachment; filename="Q-PV1\.docx"$/); assert.ok((await bytes(dl)).equals(DOCX));
+  assert.equal((await (await j('GET', '/quotations?q=PV1')).json()).rows[0].preview, 'missing');
+  // a time-out is the same: saved, no preview, told why
+  drive.convertFails = false; drive.convertTimesOut = true;
+  const slow = await (await addFile(ZIP_DOC('ppt/presentation.xml'), 's.pptx', f('PV2'))).json();
+  assert.equal(slow.preview, 'missing'); assert.match(slow.previewMessage, /took too long/); assert.ok(await store.get(slow._id)); assert.deepEqual(tempsLeft(), []);
+  drive.convertTimesOut = false;
+  // retry: admin only; makes the preview from the original in Drive
+  assert.equal((await fetch(`${base}/quotations/${up._id}/preview`, { method: 'POST', headers: { authorization: 'Bearer ' + userToken } })).status, 403);
+  drive.convertFails = true;
+  r = await j('POST', `/quotations/${up._id}/preview`); assert.equal(r.status, 502); assert.equal((await r.json()).preview, 'missing');
+  drive.convertFails = false;
+  r = await j('POST', `/quotations/${up._id}/preview`); assert.equal(r.status, 200); assert.equal((await r.json()).preview, 'ok');
+  assert.ok(drive.converts.at(-1).bytes.equals(DOCX)); // converted from the stored original
+  rec = await store.get(up._id); assert.equal(rec.previewMessage, undefined); const previewId = rec.previewFileId;
+  r = await j('POST', `/quotations/${up._id}/preview`); assert.equal(r.status, 200); assert.equal((await store.get(up._id)).previewFileId, previewId); // nothing made twice
+  const shown = await raw('GET', `/quotations/${up._id}/pdf`); assert.equal(shown.status, 200); assert.match(shown.headers.get('content-disposition'), /^inline/);
+  assert.equal((await (await j('GET', '/quotations?q=PV1')).json()).rows[0].preview, 'ok');
+  // only added Office files have a preview to make
+  const pdfUp = await (await addPdf(PDF('PV3'), f('PV3'))).json(); assert.equal(pdfUp.preview, undefined);
+  assert.equal((await j('POST', `/quotations/${pdfUp._id}/preview`)).status, 400);
+  const app = await (await j('POST', '/quotations', body({ refNumber: 'PV-APP' }))).json(); assert.equal(app.preview, undefined);
+  assert.equal((await j('POST', `/quotations/${app._id}/preview`)).status, 400);
+  // a preview removed by hand in Drive: Open says so and Create preview is offered again
+  drive.files.get(previewId).trashed = true;
+  assert.equal((await raw('GET', `/quotations/${up._id}/pdf`)).status, 404); assert.equal((await store.get(up._id)).previewFileId, undefined);
+  assert.equal((await j('POST', `/quotations/${up._id}/preview`)).status, 200);
+  // an old upload (from before previews): no preview, retry works
+  const oldId = (await (await addFile(OLE_DOC('PV4'), 'old.xls', f('PV4'))).json())._id;
+  await store.patch(oldId, { $unset: { previewFileId: 1 } }); assert.equal((await (await j('GET', '/quotations/' + oldId)).json()).preview, 'missing');
+  assert.equal((await j('POST', `/quotations/${oldId}/preview`)).status, 200);
+  // delete: original, preview, JSON and a temp copy left behind are all removed; Drive down = nothing deleted
+  drive.leaveTemp = true; drive.convertFails = true;
+  const orphan = await (await addFile(ZIP_DOC('xl/workbook.xml'), 'o.xlsx', f('PV5'))).json();
+  drive.leaveTemp = false; drive.convertFails = false;
+  assert.deepEqual(liveFilesOf('PV5').map((x) => x.name).sort(), ['Q-PV5-preview-temp', 'Q-PV5.json', 'Q-PV5.xlsx']);
+  drive.fail = true;
+  assert.equal((await j('DELETE', '/quotations/' + up._id)).status, 502); assert.ok(await store.get(up._id)); assert.equal(liveFilesOf('PV1').length, 3);
+  drive.fail = false;
+  for (const [no, id] of [['PV1', up._id], ['PV2', slow._id], ['PV4', oldId], ['PV5', orphan._id]]) {
+    assert.equal((await j('DELETE', '/quotations/' + id)).status, 200, no); assert.equal(await store.get(id), null); assert.deepEqual(liveFilesOf(no), [], no);
+  }
+  assert.deepEqual(tempsLeft(), []);
 });

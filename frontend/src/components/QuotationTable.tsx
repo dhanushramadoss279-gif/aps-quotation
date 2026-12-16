@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Cloud, CloudOff, Download, FileText, FileUp, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { api, FileType, PdfStatus, Row } from '../api';
-import { isDownloadOnly, openPdf } from '../lib/pdfView';
+import { isDownloadOnly, isOfficeFile, openPdf } from '../lib/pdfView';
 import { inr } from '../lib/money';
 import { Modal, Spinner, useToast } from '../lib/ui';
 import { useAuth } from '../lib/auth';
@@ -19,7 +19,7 @@ export function DriveBadge({ status }: { status?: PdfStatus }) {
 export const UPLOAD_NO_EDIT = 'An added file cannot be edited. Open it, or add a corrected file under a new number.';
 /** Short name of an added file's kind, as on the badge. */
 export const FILE_LABEL: Record<FileType, string> = { pdf: 'PDF', word: 'Word', ppt: 'PPT', excel: 'Excel' };
-export const DOWNLOAD_NOTE = 'Browsers cannot show Word, PowerPoint or Excel files, so it is downloaded.';
+export const DOWNLOAD_NOTE = 'Preview not available, download the original.';
 /** Marks a quotation that was added as an existing file (no data, no amount): "Uploaded PDF", "Uploaded Word" ... */
 export function UploadedBadge({ fileType = 'pdf' }: { fileType?: FileType }) {
   const label = FILE_LABEL[fileType] ?? 'PDF';
@@ -40,13 +40,13 @@ export default function QuotationTable({ rows, onChanged }: { rows: Row[]; onCha
           <div className="text-sm truncate">{r.customer?.name}{r.projectName ? ` - ${r.projectName}` : ''}</div></div>
         <div className="font-semibold tabular-nums sm:w-36 sm:text-right">{r.source === 'upload' || r.grandTotal === undefined ? '' : `₹ ${inr(r.grandTotal)}`}</div>
         <div className="flex gap-1.5">{isDownloadOnly(r)
-            ? <button className="btn btn-ghost btn-sm" disabled={opening === r._id} title={DOWNLOAD_NOTE} onClick={() => open(r)}>{opening === r._id ? <Spinner /> : <Download size={13} />}Open {FILE_LABEL[r.fileType!]}</button>
+            ? <button className="btn btn-ghost btn-sm" disabled={opening === r._id} title={DOWNLOAD_NOTE} onClick={() => open(r)}>{opening === r._id ? <Spinner /> : <Download size={13} />}Download {FILE_LABEL[r.fileType!]}</button>
             : <button className="btn btn-ghost btn-sm" disabled={opening === r._id} onClick={() => open(r)}>{opening === r._id ? <Spinner /> : <FileText size={13} />}Open PDF</button>}
           {r.source === 'upload'
             ? <span title={UPLOAD_NO_EDIT}><button className="btn btn-ghost btn-sm" disabled aria-label={`Edit ${r.refNumber}: ${UPLOAD_NO_EDIT}`}><Pencil size={13} />Edit</button></span>
             : <Link to={`/edit/${r._id}`} className="btn btn-ghost btn-sm"><Pencil size={13} />Edit</Link>}
           {isAdmin && <button className="btn btn-danger btn-sm" aria-label={`Delete ${r.refNumber}`} onClick={() => setDel(r)}><Trash2 size={13} /></button>}</div></div>))}</div>
     {isAdmin && del && <Modal title="Delete quotation?" onClose={() => setDel(null)} footer={<><button className="btn btn-ghost" onClick={() => setDel(null)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={remove}>{busy && <Spinner />}Delete</button></>}>
-      <p className="text-sm">Quotation <b>{del.refNumber}</b> for {del.customer?.name} will be permanently deleted. Its {del.source === 'upload' ? 'file and JSON copy' : 'PDF, JSON copy and pictures'} in Google Drive are moved to the Drive trash. Other revisions are not affected.</p></Modal>}
+      <p className="text-sm">Quotation <b>{del.refNumber}</b> for {del.customer?.name} will be permanently deleted. Its {del.source === 'upload' ? (isOfficeFile(del) ? 'original file, PDF preview and JSON copy' : 'file and JSON copy') : 'PDF, JSON copy and pictures'} in Google Drive are moved to the Drive trash. Other revisions are not affected.</p></Modal>}
   </>);
 }

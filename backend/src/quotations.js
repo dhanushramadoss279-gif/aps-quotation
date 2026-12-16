@@ -10,6 +10,10 @@
 // Q-<no>.<its extension>, with its content type) and a small Q-<no>.json go to Drive first, then the record; if the
 // record cannot be saved, the two Drive files are deleted again. The record keeps the file's Drive ID in pdfFileId
 // (as for PDFs), its kind in fileType (pdf | word | ppt | excel) and its extension in fileExt.
+// Word, PowerPoint and Excel files also get a PDF preview, Q-<no>-preview.pdf, made by Google Drive (see
+// storage.convertToPdf); its ID is kept in previewFileId. Making it may fail or time out: the upload is still saved,
+// previewMessage says why, and an admin can try again later (createPreview). Files added before previews existed
+// simply have none until then.
 const crypto = require('crypto');
 const storage = require('./storage');
 const store = require('./store');
@@ -23,8 +27,16 @@ const pdfName = (no) => `Q-${safe(no)}.pdf`;
 const jsonName = (no) => `Q-${safe(no)}.json`;
 /** Drive name of an added file: Q-<no>.<ext> (the extension of the file that was added). */
 const uploadName = (no, ext) => `Q-${safe(no)}.${U.TYPES[ext] ? ext : 'pdf'}`;
+/** The PDF preview of an added Word / PowerPoint / Excel file, and the temporary Google copy it is made from. */
+const previewName = (no) => `Q-${safe(no)}-preview.pdf`;
+const tempName = (no) => `Q-${safe(no)}-preview-temp`;
+const PREVIEW_MISSING = 'Preview not available, download the original.';
 /** Kind and extension of an added file; records saved before other kinds existed are PDFs. */
 const fileKind = (doc) => { const ext = U.TYPES[doc.fileExt] ? doc.fileExt : 'pdf'; return { fileType: U.typeOf(ext), fileExt: ext }; };
+/** true for an added Word, PowerPoint or Excel file (these get a PDF preview). */
+const isOffice = (doc) => doc.source === 'upload' && fileKind(doc).fileType !== 'pdf';
+/** For an added Office file: preview 'ok' (a PDF to show) or 'missing', with the reason. Nothing for other quotations. */
+const previewInfo = (doc) => (isOffice(doc) ? { preview: doc.previewFileId ? 'ok' : 'missing', ...(!doc.previewFileId && { previewMessage: doc.previewMessage || PREVIEW_MISSING }) } : {});
 const isDriveError = (e) => !!(e && (e.drive || e.notConfigured));
 const httpErr = (status, message) => Object.assign(new Error(message), { status, expose: true });
 const notConfigured = (what) => httpErr(503, `${NOT_CONFIGURED} ${what}`);
@@ -39,12 +51,12 @@ const META = ['_id', 'refNumber', 'date', 'createdAt', 'updatedAt', 'source', 'r
 function meta(doc) {
   const out = Object.fromEntries(META.filter((k) => doc[k] !== undefined).map((k) => [k, doc[k]]));
   const upload = doc.source === 'upload';
-  return { ...out, customer: { name: doc.customer?.name ?? '' }, source: upload ? 'upload' : 'app', pdfStatus: doc.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(doc)) };
+  return { ...out, customer: { name: doc.customer?.name ?? '' }, source: upload ? 'upload' : 'app', pdfStatus: doc.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(doc)), ...previewInfo(doc) };
 }
-const rowToApi = (r) => { const { fileExt, fileType, ...rest } = r; const upload = r.source === 'upload'; return { ...rest, source: upload ? 'upload' : 'app', pdfStatus: r.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(r)) }; };
+const rowToApi = (r) => { const { fileExt, fileType, previewFileId, previewMessage, ...rest } = r; const upload = r.source === 'upload'; return { ...rest, source: upload ? 'upload' : 'app', pdfStatus: r.pdfStatus === 'ok' ? 'ok' : 'pending', ...(upload && fileKind(r)), ...(upload && isOffice(r) && { preview: previewFileId ? 'ok' : 'missing' }) }; };
 /** Pictures as the API shows them ({ id, mime }; the content comes from the image endpoint). */
 const picRefs = (items) => (items || []).map((it) => ({ ...it, images: (it.images || []).map((p) => ({ id: String(p.id), mime: p.mime })) }));
-const INTERNAL = ['pdfFileId', 'jsonFileId', 'pictures', 'seq', 'sortKey', 'refKey', 'pdfSavedAt', '__v'];
+const INTERNAL = ['pdfFileId', 'jsonFileId', 'previewFileId', 'pictures', 'seq', 'sortKey', 'refKey', 'pdfSavedAt', '__v'];
 /** The full quotation q with the record's current state (number, PDF status, revision link); no Drive IDs. */
 function withMeta(q, doc) {
   const out = { ...q, ...meta(doc), customer: q.customer || meta(doc).customer, items: picRefs(q.items) };
@@ -168,8 +180,52 @@ async function addUploaded(fields, file) {
     uploaded.push(doc.pdfFileId = await storage.put(uploadName(doc.refNumber, file.ext), file.buffer, file.mime));
     uploaded.push(doc.jsonFileId = await storage.put(jsonName(doc.refNumber), toBuffer(uploadJson(doc)), 'application/json'));
   } catch (e) { await discard(uploaded); throw isDriveError(e) ? nothingSaved(e) : e; }
-  try { return meta(await store.insertRaw(doc)); }
+  let saved;
+  try { saved = await store.insertRaw(doc); }
   catch (e) { await discard(uploaded); throw e; } // e.g. the same number saved a moment ago: 409
+  // The upload is saved now. The preview comes last: if it fails, the original stays and the user is told.
+  if (isOffice(saved)) saved = (await makePreview(saved, file.buffer)).doc;
+  return meta(saved);
+}
+
+// ---------- the PDF preview of an added Word, PowerPoint or Excel file
+const previewBusy = new Set(); // quotations whose preview is being made in this process
+/**
+ * Makes Q-<no>-preview.pdf from the original (buffer, or read from Drive) and keeps its ID in the record.
+ * Never throws for a Drive problem: then the record gets previewMessage and { ok: false } is returned.
+ */
+async function makePreview(doc, buffer) {
+  const { fileType, fileExt } = fileKind(doc);
+  let previewId = null;
+  try {
+    const original = buffer || await storage.getBuffer(doc.pdfFileId);
+    const pdf = await storage.convertToPdf(tempName(doc.refNumber), original, U.mimeOf(fileExt), fileType);
+    previewId = await storage.put(previewName(doc.refNumber), pdf, 'application/pdf');
+    // Only if no other preview was saved meanwhile (a second click, another server): else ours is not needed.
+    const saved = await store.patch(doc._id, { $set: { previewFileId: previewId }, $unset: { previewMessage: 1 } }, { previewFileId: { $exists: false } });
+    if (!saved) { await discard([previewId]); const now = await store.get(doc._id); return { ok: !!now?.previewFileId, doc: now || doc }; }
+    return { ok: true, doc: saved };
+  } catch (e) {
+    if (previewId) await discard([previewId]);
+    // Never thrown: the original is saved whatever happens here. Only a cleaned message is logged (no tokens).
+    const why = isDriveError(e) || e.timedOut || e.expose ? String(e.message).slice(0, 200) : 'unexpected error';
+    console.error(`No preview for quotation ${String(doc.refNumber).slice(0, 40)}: ${why}`);
+    const message = e.timedOut ? `${PREVIEW_MISSING} (Google Drive took too long to convert it.)` : storage.isNotFound(e) ? `${PREVIEW_MISSING} (The original file is missing in Google Drive.)` : PREVIEW_MISSING;
+    const saved = await store.patch(doc._id, { $set: { previewMessage: message } }, { previewFileId: { $exists: false } }).catch(() => null);
+    return { ok: false, message, doc: saved || doc };
+  }
+}
+/** "Create preview" for one added Word/PowerPoint/Excel file that has none (for example added before previews existed). */
+async function createPreview(id) {
+  const doc = await store.get(id);
+  if (!doc) throw httpErr(404, 'Quotation not found.');
+  if (!isOffice(doc)) throw httpErr(400, 'Only an added Word, PowerPoint or Excel file has a preview.');
+  if (doc.previewFileId) return { ok: true, doc };
+  if (!doc.pdfFileId) throw httpErr(404, 'The original file is not in Google Drive.');
+  if (!storage.configured()) throw notConfigured('The preview was not made.');
+  if (previewBusy.has(doc._id)) throw httpErr(409, 'The preview is already being made. Please wait.');
+  previewBusy.add(doc._id);
+  try { return await makePreview(doc); } finally { previewBusy.delete(doc._id); }
 }
 
 // ---------- pictures and deletion
@@ -180,13 +236,24 @@ function pictures(doc) {
   return out;
 }
 const findPicture = (doc, imageId) => pictures(doc).find((p) => p.id === imageId && p.fileId) || null;
-/** Every Drive file of a quotation: PDF, JSON copy, pictures. */
-const fileIds = (doc) => [doc.pdfFileId, doc.jsonFileId, ...pictures(doc).map((p) => p.fileId)].filter(Boolean);
-/** Moves all of them to the Drive trash ("not found" counts as removed). Throws, deleting nothing more, if Drive cannot be reached. */
+/** Every Drive file of a quotation: PDF (or the added file), its preview, JSON copy, pictures. */
+const fileIds = (doc) => [doc.pdfFileId, doc.previewFileId, doc.jsonFileId, ...pictures(doc).map((p) => p.fileId)].filter(Boolean);
+/**
+ * Moves all of them to the Drive trash ("not found" counts as removed). For an added Office file, a preview or a
+ * temporary converted copy left behind by an interrupted conversion is found by its name and removed too.
+ * Throws, deleting nothing more, if Drive cannot be reached.
+ */
 async function removeFiles(doc) {
   const ids = fileIds(doc);
-  if (!ids.length) return;
+  if (!ids.length && !isOffice(doc)) return;
   if (!storage.configured()) throw httpErr(503, `${NOT_CONFIGURED} Its files there cannot be deleted, so the quotation was not deleted.`);
+  if (isOffice(doc)) {
+    const names = new Set([previewName(doc.refNumber), tempName(doc.refNumber)]);
+    let found;
+    try { found = await storage.list(`Q-${safe(doc.refNumber)}-preview`); }
+    catch (e) { throw httpErr(502, `Could not delete the quotation's files in Google Drive (${e.message}). The quotation was not deleted; try again.`); }
+    for (const f of found) if (names.has(f.name) && !ids.includes(f.id)) ids.push(f.id);
+  }
   const results = await Promise.allSettled(ids.map((fid) => storage.remove(fid)));
   const bad = results.find((r) => r.status === 'rejected');
   if (bad) throw httpErr(502, `Could not delete the quotation's files in Google Drive (${bad.reason.message}). The quotation was not deleted; try again.`);
@@ -234,7 +301,8 @@ async function restoreFromDrive() {
       const fileName = doc.source === 'upload' ? uploadName(doc.refNumber, doc.fileExt) : pdfName(doc.refNumber);
       const pdf = byName.get(fileName);
       if (doc.source === 'upload' && !pdf) throw new V.ValidationError(`its file ${fileName} is not in the Drive folder`);
-      await store.insertRaw({ ...doc, jsonFileId: f.id, ...(pdf ? { pdfFileId: pdf.id, pdfStatus: 'ok' } : { pdfStatus: 'pending', pdfMessage: 'Restored from Google Drive without a PDF.' }) });
+      const preview = isOffice(doc) && byName.get(previewName(doc.refNumber));
+      await store.insertRaw({ ...doc, jsonFileId: f.id, ...(preview && { previewFileId: preview.id }), ...(pdf ? { pdfFileId: pdf.id, pdfStatus: 'ok' } : { pdfStatus: 'pending', pdfMessage: 'Restored from Google Drive without a PDF.' }) });
       result.restored.push(doc.refNumber);
     } catch (e) {
       if (e.status === 409) { result.skipped++; continue; }
@@ -245,4 +313,4 @@ async function restoreFromDrive() {
   return result;
 }
 
-module.exports = { meta, rowToApi, saveQuotation, loadQuotation, savePdf, uploadFields, addUploaded, findPicture, fileIds, removeFiles, restoreFromDrive, fromJson, jsonFor, pdfName, jsonName, uploadName, fileKind, NOT_CONFIGURED };
+module.exports = { meta, rowToApi, saveQuotation, loadQuotation, savePdf, uploadFields, addUploaded, createPreview, isOffice, previewName, tempName, PREVIEW_MISSING, findPicture, fileIds, removeFiles, restoreFromDrive, fromJson, jsonFor, pdfName, jsonName, uploadName, fileKind, NOT_CONFIGURED };

@@ -8,7 +8,7 @@ const storage = require('../src/storage');
 
 /** Fake Drive: `account` is who the token belongs to; `aboutFails` makes the next about.get calls fail like a network error. */
 function fakeDrive() {
-  const f = { account: 'owner@example.com', aboutFails: 0, aboutCalls: 0, fileCalls: 0, files: new Map(), n: 0 };
+  const f = { account: 'owner@example.com', aboutFails: 0, aboutCalls: 0, fileCalls: 0, files: new Map(), n: 0, createDelay: 0, exportFails: false, exportBytes: null, exports: [] };
   const file = (id) => { const x = f.files.get(id); if (!x || x.trashed) throw Object.assign(new Error('File not found'), { response: { status: 404, data: { error: { message: 'File not found' } } } }); return x; };
   const read = async (s) => { const c = []; for await (const p of s) c.push(p); return Buffer.concat(c); };
   const counted = (fn) => async (...a) => { f.fileCalls++; return fn(...a); };
@@ -19,9 +19,14 @@ function fakeDrive() {
       return { data: { user: { emailAddress: f.account } } };
     } },
     files: {
-      create: counted(async ({ requestBody, media }) => { const id = 'id' + String(++f.n).padStart(10, '0'); f.files.set(id, { ...requestBody, data: media ? await read(media.body) : null, trashed: false }); return { data: { id } }; }),
+      create: counted(async ({ requestBody, media }) => { if (f.createDelay) await new Promise((r) => setTimeout(r, f.createDelay)); const id = 'id' + String(++f.n).padStart(10, '0'); f.files.set(id, { ...requestBody, data: media ? await read(media.body) : null, trashed: false }); return { data: { id } }; }),
       update: counted(async ({ fileId, requestBody, media }) => { const x = file(fileId); Object.assign(x, requestBody || {}); if (media) x.data = await read(media.body); return { data: { id: fileId } }; }),
       get: counted(async ({ fileId, alt }, opts) => { const x = file(fileId); if (alt !== 'media') return { data: { id: fileId, trashed: x.trashed } }; return { data: opts?.responseType === 'stream' ? require('stream').Readable.from([x.data]) : x.data }; }),
+      export: counted(async ({ fileId, mimeType }) => {
+        const x = file(fileId); f.exports.push({ name: x.name, from: x.mimeType, to: mimeType });
+        if (f.exportFails) throw Object.assign(new Error('Request failed'), { response: { status: 500, data: { error: { message: 'Export failed' } } } });
+        return { data: f.exportBytes || Buffer.from('%PDF-1.7 export of ' + x.name) };
+      }),
       delete: counted(async ({ fileId }) => { file(fileId); f.files.delete(fileId); return { data: {} }; }),
       list: counted(async ({ q }) => ({ data: { files: [...f.files].filter(([, x]) => !x.trashed && (q.includes("in parents") ? (x.parents || []).length : x.mimeType === 'application/vnd.google-apps.folder')).map(([id, x]) => ({ id, name: x.name, mimeType: x.mimeType })) } })),
     },
@@ -94,5 +99,41 @@ test('a failed network check is retried on the next call, never cached; no secre
   assert.equal(f.fileCalls, 0);
   assert.ok(await storage.put('x', Buffer.from('x'), 'text/plain')); // checked again and now passes
   assert.equal(f.aboutCalls, 2);
+  storage.setClientFactory(null);
+});
+
+// ---------- PDF preview of Word / PowerPoint / Excel through a temporary Google copy
+const DOCX = Buffer.from('PK\x03\x04 word/document.xml', 'latin1');
+const temps = (f) => [...f.files.values()].filter((x) => x.name === 'Q-T1-preview-temp');
+
+test('convertToPdf: converts through a temporary Google copy, returns the PDF and deletes the copy', async () => {
+  const f = fakeDrive();
+  for (const [kind, target] of [['word', 'document'], ['ppt', 'presentation'], ['excel', 'spreadsheet']]) {
+    const pdf = await storage.convertToPdf('Q-T1-preview-temp', DOCX, 'application/octet-stream', kind);
+    assert.match(pdf.toString('latin1'), /^%PDF-1\.7 export of Q-T1-preview-temp/);
+    assert.deepEqual(f.exports.at(-1), { name: 'Q-T1-preview-temp', from: 'application/vnd.google-apps.' + target, to: 'application/pdf' });
+    assert.equal(temps(f).length, 0, 'the temporary copy is deleted');
+  }
+  assert.equal(f.files.size, 1); // only the folder is left
+  await assert.rejects(storage.convertToPdf('x', DOCX, 'application/pdf', 'pdf'), /cannot be converted/);
+  storage.setClientFactory(null);
+});
+
+test('convertToPdf: a failed export still deletes the temporary copy; no secret in the error', async () => {
+  const f = fakeDrive(); f.exportFails = true;
+  await assert.rejects(storage.convertToPdf('Q-T1-preview-temp', DOCX, 'application/octet-stream', 'word'), (e) => e.drive && /Export failed/.test(e.message) && !/dummy-(secret|refresh)/.test(e.message));
+  assert.equal(temps(f).length, 0);
+  f.exportFails = false; f.exportBytes = Buffer.from('<html>not a pdf</html>'); // Drive answered, but not with a PDF
+  await assert.rejects(storage.convertToPdf('Q-T1-preview-temp', DOCX, 'application/octet-stream', 'word'), /did not return a PDF/);
+  assert.equal(temps(f).length, 0);
+  storage.setClientFactory(null);
+});
+
+test('convertToPdf: gives up after the time limit, and the copy is deleted once its upload finishes', async () => {
+  const f = fakeDrive(); await storage.folderId(); f.createDelay = 120;
+  await assert.rejects(storage.convertToPdf('Q-T1-preview-temp', DOCX, 'application/octet-stream', 'word', { timeoutMs: 30 }), (e) => e.timedOut === true && e.status === 504);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(temps(f).length, 0, 'the late copy was removed');
+  assert.equal(storage.CONVERT_TIMEOUT_MS, 60_000);
   storage.setClientFactory(null);
 });

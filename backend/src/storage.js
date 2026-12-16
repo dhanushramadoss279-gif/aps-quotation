@@ -137,5 +137,38 @@ async function list(prefix = '') {
   return out;
 }
 
-module.exports = { SCOPE, FOLDER_NAME, configured, missing, folderId, put, replace, get, getBuffer, remove, exists, list, isNotFound, cleanError: clean,
+// ---------- a PDF preview of a Word, PowerPoint or Excel file, made by Google Drive itself
+/** Google's own file type each Office kind is converted to (Drive converts while uploading). */
+const GOOGLE_TYPES = { word: 'application/vnd.google-apps.document', ppt: 'application/vnd.google-apps.presentation', excel: 'application/vnd.google-apps.spreadsheet' };
+const CONVERT_TIMEOUT_MS = 60_000;
+const timedOut = () => Object.assign(new Error('Google Drive took too long to convert the file.'), { status: 504, expose: true, drive: true, timedOut: true });
+/**
+ * Converts an Office file to PDF through Drive: uploads a temporary Google Docs/Slides/Sheets copy named tempName,
+ * exports that copy as PDF and returns the PDF bytes. The temporary copy is always deleted for good afterwards, also
+ * when the export fails or the time runs out (then it is deleted as soon as its upload finishes). Gives up after
+ * timeoutMs (default 60 s). Throws a clean Drive error; nothing is ever logged with tokens.
+ */
+async function convertToPdf(tempName, data, mimeType, kind, { timeoutMs = CONVERT_TIMEOUT_MS } = {}) {
+  const target = GOOGLE_TYPES[kind];
+  if (!target) throw Object.assign(new Error(`A ${kind} file cannot be converted.`), { status: 400, expose: true });
+  const parent = await folderId();
+  const opts = { timeout: timeoutMs };
+  const work = (async () => {
+    let tempId = null;
+    try {
+      tempId = await call(async (d) => (await d.files.create({ requestBody: { name: tempName, mimeType: target, parents: [parent] }, media: { mimeType, body: body(data) }, fields: 'id' }, opts)).data.id);
+      const pdf = Buffer.from(await call(async (d) => (await d.files.export({ fileId: tempId, mimeType: 'application/pdf' }, { ...opts, responseType: 'arraybuffer' })).data));
+      if (pdf.length < 5 || pdf.subarray(0, 5).toString('latin1') !== '%PDF-') throw Object.assign(new Error('Google Drive did not return a PDF.'), { status: 502, expose: true, drive: true });
+      return pdf;
+    } finally {
+      if (tempId) await remove(tempId, { permanent: true }).catch((e) => console.error(`Could not delete the temporary converted copy ${tempName}: ${String(e && e.message).slice(0, 200)}`));
+    }
+  })();
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(timedOut()), timeoutMs); });
+  try { return await Promise.race([work, limit]); }
+  finally { clearTimeout(timer); work.catch(() => {}); } // a late result or error after the time-out is dropped; its finally still deletes the copy
+}
+
+module.exports = { SCOPE, FOLDER_NAME, GOOGLE_TYPES, CONVERT_TIMEOUT_MS, convertToPdf, configured, missing, folderId, put, replace, get, getBuffer, remove, exists, list, isNotFound, cleanError: clean,
   normEmail, maskEmail, accountEmailOf, checkAccount, accountStatus, setClientFactory };

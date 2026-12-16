@@ -13,17 +13,19 @@ export async function uploadPdfToDrive(id: string, q: Quotation, blob = pdfBlob(
 export function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
-/** true for an added Word, PowerPoint or Excel file: browsers cannot show it, so it is downloaded. */
-export const isDownloadOnly = (row: Pick<Row, 'source' | 'fileType'>) => row.source === 'upload' && !!row.fileType && row.fileType !== 'pdf';
+/** true for an added Word, PowerPoint or Excel file (shown through its PDF preview when it has one). */
+export const isOfficeFile = (row: Pick<Row, 'source' | 'fileType'>) => row.source === 'upload' && !!row.fileType && row.fileType !== 'pdf';
+/** true for an added Word, PowerPoint or Excel file without a PDF preview: only the original can be downloaded. */
+export const isDownloadOnly = (row: Pick<Row, 'source' | 'fileType' | 'preview'>) => isOfficeFile(row) && row.preview !== 'ok';
 /** Downloads an added file under its own name (Q-<no>.docx ...). */
 export async function downloadFile(row: Pick<Row, '_id' | 'refNumber'>) { const f = await api.file(row._id, row.refNumber); saveBlob(f.blob, f.name); }
 /**
  * Opens a quotation's PDF in a new tab: the copy in Google Drive when it is there, otherwise one built from the saved data.
  * An added PDF ("upload") exists only in Drive, so there is nothing to fall back to. An added Word, PowerPoint or Excel
- * file is downloaded instead (browsers cannot show it).
+ * file opens as its PDF preview; without one the original is downloaded instead.
  * The tab is opened at once (inside the click) so pop-up blockers allow it, then pointed at the PDF.
  */
-export async function openPdf(row: Pick<Row, '_id' | 'pdfStatus' | 'source' | 'fileType' | 'refNumber'>): Promise<string | null> {
+export async function openPdf(row: Pick<Row, '_id' | 'pdfStatus' | 'source' | 'fileType' | 'refNumber' | 'preview'>): Promise<string | null> {
   if (isDownloadOnly(row)) { await downloadFile(row); return null; }
   const w = window.open('', '_blank');
   let note: string | null = null; let blob: Blob;

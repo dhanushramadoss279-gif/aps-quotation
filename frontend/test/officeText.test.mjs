@@ -33,7 +33,7 @@ const fromDocx = (body, extra) => office.fieldsFromOffice('docx', docx(body, ext
 test('docx: Ref.No, first line after "To," and after "PROJECT ADDRESS" (paragraphs)', () => {
   const body = p('GST NO : 29ANDPA0238J1ZA') + p('Ref.No: ', 'AR101') + p('Date: 14/12/2026') + p('To,') + p('') + p('Soundarya decorators') + p('No. 5, Indiranagar')
     + p('PROJECT ADDRESS') + p('Mumbai project') + p('Plot 7, Andheri East');
-  assert.deepEqual(fromDocx(body), { fields: { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project' }, hasText: true });
+  assert.deepEqual(fromDocx(body), { fields: { refNumber: 'AR101', companyName: 'Soundarya decorators', projectName: 'Mumbai project' }, extras: { subject: '', topics: [] }, hasText: true });
 });
 
 test('docx: "To," and Account Details side by side in a table stay in their own columns; a line break counts as a new line', () => {
@@ -60,7 +60,7 @@ test('docx: nothing found -> empty fields; no text -> hasText false; not a ZIP -
   assert.throws(() => office.fieldsFromOffice('docx', strToU8('%PDF-1.4 not a zip')));
   // a document.xml of 6 MB (over the 5 MB limit per part) is skipped, not unpacked
   const big = docx(p('Ref.No: BIG1') + p('x'.repeat(6 * 1024 * 1024)));
-  assert.deepEqual(office.fieldsFromOffice('docx', big), { fields: { refNumber: '', companyName: '', projectName: '' }, hasText: false });
+  assert.deepEqual(office.fieldsFromOffice('docx', big), { fields: { refNumber: '', companyName: '', projectName: '' }, extras: { subject: '', topics: [] }, hasText: false });
 });
 
 // ---------- PowerPoint
@@ -76,7 +76,7 @@ test('pptx: text boxes by position; "To," with the customer below, Account Detai
     box(40, 60, 'To,', 'Metro Constructions', 'Chennai'), box(420, 62, 'Account Details', 'Name:- APS'),
     box(40, 140, 'PROJECT ADDRESS', 'Airport canopy'),
   );
-  assert.deepEqual(office.fieldsFromOffice('pptx', pptx(s1)), { fields: { refNumber: 'P-77', companyName: 'Metro Constructions', projectName: 'Airport canopy' }, hasText: true });
+  assert.deepEqual(office.fieldsFromOffice('pptx', pptx(s1)), { fields: { refNumber: 'P-77', companyName: 'Metro Constructions', projectName: 'Airport canopy' }, extras: { subject: '', topics: [] }, hasText: true });
 });
 
 test('pptx: a line break inside a paragraph, slides read in order, a table with PROJECT ADDRESS in the first column', () => {
@@ -87,4 +87,41 @@ test('pptx: a line break inside a paragraph, slides read in order, a table with 
   const file = pptx(slide(box(40, 20, 'Ref.No: K1'), br, tbl), slide(box(40, 20, 'Ref.No: SECOND')));
   assert.deepEqual(office.fieldsFromOffice('pptx', file).fields, { refNumber: 'K1', companyName: 'Kaveri Steels', projectName: 'Ring road flyover' });
   assert.deepEqual(office.fieldsFromOffice('pptx', pptx(slide(box(40, 20, 'Hello')))).fields, { refNumber: '', companyName: '', projectName: '' });
+});
+
+// ---------- Subject and topics (item titles) from Word and PowerPoint
+const plain = (t) => `<w:r><w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
+const pp = (...texts) => `<w:p>${texts.map(plain).join('')}</w:p>`; // not bold
+const offBold = (t) => `<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>${esc(t)}</w:t></w:r></w:p>`; // bold switched off
+
+test('docx: subject without its label (case kept); bold titles in the Description column become topics', () => {
+  const body = p('Ref.No: AR7') + pp('Sub: Quotation for Gate and Railing work') + table(
+    [cell(p('Sl. No')), cell(p('Description of the works')), cell(p('Qty')), cell(p('Rate')), cell(p('Amount'))],
+    [cell(pp('1.')), cell(p('Main gate'), p('Using Materials:'), pp('a) 40mm x 40mm MS pipe'), p('Specification:'), pp('As per our discussion')), cell(pp('1 Nos')), cell(pp('5000')), cell(pp('5000'))],
+    [cell(pp('2.')), cell(p('Staircase railing'), pp('SS 304 pipe')), cell(pp('20 rft')), cell(pp('900')), cell(pp('18000'))],
+    [cell(pp('3.')), cell(pp('Transport charges')), cell(pp('Ls')), cell(pp('')), cell(pp('2000'))],
+    [cell(pp('4.')), cell(offBold('Grill work'), pp('12mm rod')), cell(pp('10')), cell(pp('')), cell(pp('1'))],
+    [cell(pp('5.')), cell(p('main  GATE')), cell(pp('1')), cell(pp('')), cell(pp('1'))],
+    [cell(pp('')), cell(p('GRAND TOTAL')), cell(pp('')), cell(pp('')), cell(pp('25000'))],
+  ) + p('Notes:') + p('Painting extra');
+  const r = fromDocx(body);
+  assert.equal(r.extras.subject, 'Quotation for Gate and Railing work');
+  assert.deepEqual(r.extras.topics, ['MAIN GATE', 'STAIRCASE RAILING']); // not bold, bold switched off, repeats: left out
+});
+
+test('docx/pptx: no table or no bold titles -> empty topics; no subject line -> empty subject', () => {
+  assert.deepEqual(fromDocx(p('To,') + p('Acme') + pp('Gate work')).extras, { subject: '', topics: [] });
+  const notBold = table([cell(p('Sl. No')), cell(p('Description')), cell(p('Qty'))], [cell(pp('1.')), cell(pp('Metal Sheet')), cell(pp('10'))]);
+  assert.deepEqual(fromDocx(notBold).extras.topics, []);
+});
+
+test('pptx: subject and bold item titles from a table on a slide', () => {
+  const c = (t, b) => `<a:tc><a:txBody><a:p><a:r><a:rPr lang="en-IN"${b ? ' b="1"' : ''}/><a:t>${esc(t)}</a:t></a:r></a:p></a:txBody></a:tc>`;
+  const row = (...cells) => `<a:tr>${cells.join('')}</a:tr>`;
+  const tbl = `<p:graphicFrame><p:xfrm><a:off x="${40 * EMU}" y="${300 * EMU}"/></p:xfrm><a:graphic><a:graphicData><a:tbl>`
+    + row(c('Sl. No', 1), c('Description of the works', 1), c('Qty', 1)) + row(c('1.'), c('Ridge cap', 1), c('10'))
+    + row(c(''), c('Using Materials', 1), c('')) + row(c('2.'), c('0.5mm sheet'), c('5')) + row(c('3.'), c('Down pipe', 1), c('4'))
+    + `</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+  const s1 = slide(box(40, 40, 'Ref.No: P-9'), box(40, 200, 'SUBJECT: Roofing work'), tbl);
+  assert.deepEqual(office.fieldsFromOffice('pptx', pptx(s1)).extras, { subject: 'Roofing work', topics: ['RIDGE CAP', 'DOWN PIPE'] });
 });

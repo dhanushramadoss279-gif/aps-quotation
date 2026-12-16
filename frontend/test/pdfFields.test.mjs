@@ -85,3 +85,58 @@ test('rules on rebuilt lines: Ref.No spellings, case, spaces; same row = same li
   assert.equal(rules.fieldsFromLines(proj).projectName, 'Mumbai project');
   assert.deepEqual(rules.fieldsFromLines([]), { refNumber: '', companyName: '', projectName: '' });
 });
+
+// ---------- Subject and topics (item titles)
+const extrasOf = async (q) => rules.extrasFromLines(await text.linesFromPdf(pdfjs, new Uint8Array(pdf.buildQuotationPdf(q).output('arraybuffer')), 8, true));
+const item = (o) => ({ workTitle: '', materialName: 'MS Pipe', grade: '', thickness: '2 mm', size: '', finish: '', description: '', materialsHeading: true, specHeading: true, listStyle: 'number', specification: 'As per our discussion', images: [], qty: '10', unit: 'kgs', rate: '160', amount: '0', ...o });
+
+test('app PDF: the subject without "SUBJECT:" as printed; the bold item titles in order, in capitals', async () => {
+  const r = await extrasOf(quotation({ subject: 'Quotation for Gate & Railing work', items: [item({ workTitle: 'gate' }), item({ workTitle: '' }), item({ workTitle: 'Staircase railing' }), item({ workTitle: 'GATE' })] }));
+  assert.equal(r.subject, 'Quotation for Gate & Railing work');
+  assert.deepEqual(r.topics, ['GATE', 'STAIRCASE RAILING']); // the item without a title adds nothing; a repeat is left out
+});
+
+test('app PDF: titles on later pages are found; at most 40', async () => {
+  const many = Array.from({ length: 45 }, (_, i) => item({ workTitle: `Gate ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}` }));
+  const r = await text.linesFromPdf(pdfjs, new Uint8Array(pdf.buildQuotationPdf(quotation({ items: many.slice(0, 12) })).output('arraybuffer')), 8, true);
+  assert.ok(r.some((l) => l.page > 1), 'the items go over more than one page');
+  assert.equal(rules.topicsFromLines(r).length, 12);
+  const lines = rules.buildLines([P2('Sl. No', 50, 800, true), P2('Description', 150, 800, true), P2('Qty', 400, 800, true),
+    ...many.flatMap((it, i) => [P2(`${i + 1}.`, 60, 780 - i * 15), P2(it.workTitle, 90, 780 - i * 15, true)])]);
+  assert.equal(rules.topicsFromLines(lines).length, 40);
+});
+
+const P2 = (str, x, y, bold = false) => ({ str, x, y, w: str.length * 5, h: 10, bold });
+const table = (...rows) => rules.buildLines([P2('Sl. No', 50, 800, true), P2('Description of the works', 150, 800, true), P2('Qty', 400, 800, true), ...rows]);
+
+test('rules: subject spellings; "Sub total" is not a subject; a "QUOTATION FOR" line above the table; nothing -> empty', () => {
+  const subj = (...l) => rules.subjectFromLines(rules.buildLines(l.map((s, i) => P2(s, 40, 700 - i * 20))));
+  assert.equal(subj('SUBJECT: QUOTATION FOR FABRICATION WORK'), 'QUOTATION FOR FABRICATION WORK');
+  assert.equal(subj('Sub:  Quotation for  gate work'), 'Quotation for gate work');
+  assert.equal(subj('SUB.- roofing'), 'roofing');
+  assert.equal(subj('Sub total 5000'), '');
+  assert.equal(subj('To,', 'Quotation for Railing work'), 'Quotation for Railing work');
+  assert.equal(subj('To,', 'Acme'), '');
+  assert.equal(rules.subjectFromLines(table(P2('Quotation for x', 90, 700))), ''); // inside the table: not the subject
+});
+
+test('rules: only bold titles at the column edge; headings, sizes, sentences, totals and terms are not topics', () => {
+  const t = table(
+    P2('1.', 60, 780), P2('_Main gate –', 90, 780, true),
+    P2('Using materials:-', 105, 765, true), P2('a) 40mm pipe', 105, 750, true),
+    P2('Specification:', 90, 735, true), P2('As per our discussion we use the above materials', 90, 720, true),
+    P2('2.', 60, 700), P2('25mm x 25 mm 2mm MS pipe', 90, 700, true),
+    P2('Totally 8 places', 90, 688, true),
+    P2('Window frame', 90, 670, true), P2('Using Material', 90, 655, true),
+    P2('3.', 60, 630), P2('Transport charges', 90, 630),
+    P2('4.', 60, 600), P2('Side panel – 4 Nos', 90, 604, true),
+    P2('Note :-', 90, 560, true), P2('Shed', 90, 545, true), P2('Using materials', 105, 530, true),
+  );
+  assert.deepEqual(rules.topicsFromLines(t), ['MAIN GATE', 'WINDOW FRAME', 'SIDE PANEL']);
+  // after the totals nothing counts
+  assert.deepEqual(rules.topicsFromLines(table(P2('GRAND TOTAL', 90, 700, true), P2('1.', 60, 650), P2('Gate', 90, 650, true))), []);
+  // no table header or no bold: nothing
+  assert.deepEqual(rules.topicsFromLines(rules.buildLines([P2('1.', 60, 650), P2('Gate', 90, 650, true)])), []);
+  assert.deepEqual(rules.topicsFromLines(table(P2('1.', 60, 650), P2('Metal Sheet', 90, 650))), []);
+  assert.deepEqual(rules.extrasFromLines([]), { subject: '', topics: [] });
+});
